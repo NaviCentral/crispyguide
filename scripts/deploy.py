@@ -28,11 +28,16 @@ TARGETS = {
         "ssh": "haruhi",
         "after": f"cd {REMOTE_DIR} && docker compose up -d --build",
     },
+    # pip is run from the base Python with --no-warn-script-location because
+    # SSH sessions on friday are elevated, and pip's PATH check crashes there on
+    # a junction in the user's PATH (WinError 448, untrusted mount point).
+    # `python -m venv` with pip would hit the same crash during ensurepip.
     "friday": {
         "ssh": "friday",
         "after": (
-            f"cd {REMOTE_DIR} && (if not exist .venv python -m venv .venv) "
-            r"&& .venv\Scripts\python -m pip install -q -e ."
+            f"cd {REMOTE_DIR} && (if not exist .venv python -m venv --without-pip .venv) "
+            r"&& python -m pip --python .venv\Scripts\python.exe install -q "
+            "--no-warn-script-location pip -e ."
         ),
     },
 }
