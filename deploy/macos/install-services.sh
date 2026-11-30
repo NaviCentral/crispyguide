@@ -41,12 +41,13 @@ if [[ ! -x "$cg" ]]; then
     echo "$cg not found: deploy the code first (python scripts/deploy.py haruhi)" >&2
     exit 1
 fi
-for var in SHARADAR_API_KEY JUPYTER_TOKEN; do
-    if ! grep -Eq "^${var}=.+" "$repo/.env" 2>/dev/null; then
-        echo "$repo/.env must set $var (copy .env.example and fill it in)" >&2
-        exit 1
-    fi
-done
+if ! grep -Eq "^JUPYTER_TOKEN=.+" "$repo/.env" 2>/dev/null; then
+    echo "$repo/.env must set JUPYTER_TOKEN (copy .env.example and fill it in)" >&2
+    exit 1
+fi
+if ! grep -Eq "^SHARADAR_API_KEY=.+" "$repo/.env"; then
+    echo "note: SHARADAR_API_KEY is not set yet; the daily update will fail until it is" >&2
+fi
 
 install -d -o "$user" -g staff -m 755 "$repo/logs"
 
