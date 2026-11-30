@@ -1,0 +1,39 @@
+# Server stack. Run on the always-on machine: docker compose up -d --build
+# Nothing here has authentication beyond the Jupyter token, so keep these ports
+# on the LAN and reach them from outside over the VPN only.
+
+x-app: &app
+  build: .
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    CG_DATA_DIR: /data
+    TZ: ${TZ:-America/New_York}
+  volumes:
+    - ${CG_DATA_DIR:-./data}:/data
+
+services:
+  web:
+    <<: *app
+    command: cg web --host 0.0.0.0
+    ports: ["8501:8501"]
+
+  lake:
+    <<: *app
+    command: cg serve-lake --host 0.0.0.0
+    ports: ["8502:8502"]
+
+  scheduler:
+    <<: *app
+    command: cg schedule --at 06:30
+
+  jupyter:
+    <<: *app
+    command: >
+      jupyter lab --ip 0.0.0.0 --no-browser --allow-root
+      --notebook-dir /notebooks
+      --IdentityProvider.token=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+    ports: ["8888:8888"]
+    volumes:
+      - ${CG_DATA_DIR:-./data}:/data
+      - ./notebooks:/notebooks
