@@ -27,6 +27,7 @@ class Settings:
     api_key: str | None
     years: str
     data_dir: Path
+    notebook_dir: Path
     tables: tuple[str, ...]
 
     @property
@@ -50,5 +51,6 @@ def load() -> Settings:
         api_key=os.environ.get("SHARADAR_API_KEY", "").strip() or None,
         years=years,
         data_dir=Path(os.environ.get("CG_DATA_DIR", "./data")).expanduser().resolve(),
+        notebook_dir=Path(os.environ.get("CG_NOTEBOOK_DIR", "./notebooks")).expanduser().resolve(),
         tables=tuple(t.strip() for t in tables.split(",") if t.strip()) or DEFAULT_TABLES,
     )

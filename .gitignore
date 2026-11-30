@@ -1,5 +1,7 @@
 .env
 data/
+logs/
+notebooks/
 __pycache__/
 *.egg-info/
 .venv/

@@ -1,15 +1,18 @@
-"""Push the committed code to a machine over SSH and restart it there.
+"""Push the committed code to a machine over SSH and install it there.
 
-    python scripts/deploy.py friday
+    python scripts/deploy.py haruhi
     python scripts/deploy.py haruhi friday
 
 The target needs only SSH key access and git. Nothing is pulled from GitHub:
 HEAD is packed into a git bundle, copied over, and checked out on the target.
-Tracked files on the target are overwritten; untracked ones (.env, data, .venv)
-are left alone.
+Tracked files on the target are overwritten; untracked and ignored ones (.env,
+data, logs, notebooks, .venv) are left alone.
 
-A plain `git push` is not used because Windows OpenSSH with the default cmd
-shell cannot parse the quoted path git sends.
+Run this from PowerShell, not Git Bash: it relies on the Windows OpenSSH agent
+for keys, which Git Bash's ssh does not use.
+
+A plain `git push` is not used because friday's SSH shell is Windows cmd, which
+cannot parse the quoted path git sends.
 """
 
 from __future__ import annotations
@@ -19,28 +22,47 @@ import sys
 import tempfile
 from pathlib import Path
 
-REMOTE_DIR = "crispyguide"  # relative to the SSH user's home directory
+BUNDLE = "crispyguide.bundle"  # copied to the SSH user's home directory
+SERVICES = ("web", "lake", "jupyter", "scheduler")
 
-# `ssh` is a Host alias from ~/.ssh/config. `after` runs on the target in its
-# login shell, so friday's is cmd syntax and haruhi's is sh syntax.
-TARGETS = {
-    "haruhi": {
-        "ssh": "haruhi",
-        "after": f"cd {REMOTE_DIR} && docker compose up -d --build",
-    },
-    # pip is run from the base Python with --no-warn-script-location because
-    # SSH sessions on friday are elevated, and pip's PATH check crashes there on
-    # a junction in the user's PATH (WinError 448, untrusted mount point).
-    # `python -m venv` with pip would hit the same crash during ensurepip.
-    "friday": {
-        "ssh": "friday",
-        "after": (
-            f"cd {REMOTE_DIR} && (if not exist .venv python -m venv --without-pip .venv) "
-            r"&& python -m pip --python .venv\Scripts\python.exe install -q "
-            "--no-warn-script-location pip -e ."
-        ),
-    },
-}
+# haruhi (macOS): code in ~/crispyguide, run by the LaunchDaemons that
+# deploy/macos/install-services.sh installs. Remote shell is zsh.
+HARUHI = " && ".join(
+    [
+        "git init -q crispyguide",
+        f"git -C crispyguide fetch -q ../{BUNDLE} HEAD",
+        "git -C crispyguide reset -q --hard FETCH_HEAD",
+        f"rm -f {BUNDLE}",
+        "cd crispyguide",
+        "{ [ -x .venv/bin/python ] || /opt/homebrew/bin/python3.13 -m venv .venv; }",
+        ".venv/bin/python -m pip install -q --upgrade pip",
+        ".venv/bin/python -m pip install -q -e '.[research]'",
+        "if [ -f /Library/LaunchDaemons/com.crispyguide.web.plist ]; then "
+        + " && ".join(
+            f"sudo -n /bin/launchctl kickstart -k system/com.crispyguide.{s}" for s in SERVICES
+        )
+        + " && echo services restarted; "
+        "else echo 'services not installed yet: run deploy/macos/install-services.sh once as an admin'; fi",
+    ]
+)
+
+# friday (Windows): the code runs inside WSL2 (Ubuntu), because Smart App
+# Control on the Windows side blocks Python's unsigned compiled modules. The
+# SSH shell is cmd, which hands the quoted script to bash inside WSL.
+FRIDAY_DISTRO = "Ubuntu-24.04"
+FRIDAY_WINDOWS_HOME = "/mnt/c/Users/stebe"  # where scp puts the bundle, seen from WSL
+FRIDAY = (
+    f'wsl -d {FRIDAY_DISTRO} -e bash -lc "set -e; '
+    "git init -q ~/crispyguide; cd ~/crispyguide; "
+    f"git fetch -q {FRIDAY_WINDOWS_HOME}/{BUNDLE} HEAD; git reset -q --hard FETCH_HEAD; "
+    f"rm -f {FRIDAY_WINDOWS_HOME}/{BUNDLE}; "
+    "[ -x .venv/bin/python ] || python3 -m venv .venv; "
+    ".venv/bin/python -m pip install -q --upgrade pip; "
+    ".venv/bin/python -m pip install -q -e .; "
+    'echo installed in WSL"'
+)
+
+TARGETS = {"haruhi": HARUHI, "friday": FRIDAY}
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -50,28 +72,18 @@ def run(*cmd: str) -> None:
     subprocess.run(cmd, cwd=REPO, check=True)
 
 
-def deploy(name: str) -> None:
-    target = TARGETS[name]
-    host = target["ssh"]
-    bundle_name = f"{REMOTE_DIR}.bundle"
+def deploy(host: str) -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        bundle = str(Path(tmp) / bundle_name)
+        bundle = str(Path(tmp) / BUNDLE)
         run("git", "bundle", "create", "-q", bundle, "HEAD")
-        run("scp", "-q", "-o", "BatchMode=yes", bundle, f"{host}:{bundle_name}")
-    run(
-        "ssh", "-o", "BatchMode=yes", host,
-        f"git init -q {REMOTE_DIR} "
-        f"&& git -C {REMOTE_DIR} fetch -q ../{bundle_name} HEAD "
-        f"&& git -C {REMOTE_DIR} reset -q --hard FETCH_HEAD",
-    )
-    run("ssh", "-o", "BatchMode=yes", host, target["after"])
-    print(f"deployed to {name}")
+        run("scp", "-q", "-o", "BatchMode=yes", bundle, f"{host}:{BUNDLE}")
+    run("ssh", "-o", "BatchMode=yes", host, TARGETS[host])
+    print(f"deployed to {host}")
 
 
 def main(argv: list[str]) -> int:
-    names = argv or []
-    unknown = [n for n in names if n not in TARGETS]
-    if not names or unknown:
+    unknown = [n for n in argv if n not in TARGETS]
+    if not argv or unknown:
         print(f"usage: deploy.py <{'|'.join(TARGETS)}> ...", file=sys.stderr)
         return 2
     dirty = subprocess.run(
@@ -79,11 +91,11 @@ def main(argv: list[str]) -> int:
     ).stdout.strip()
     if dirty:
         print("note: uncommitted changes are not deployed; only HEAD is.", file=sys.stderr)
-    for name in names:
+    for host in argv:
         try:
-            deploy(name)
+            deploy(host)
         except subprocess.CalledProcessError as exc:
-            print(f"deploy to {name} failed at: {' '.join(exc.cmd[:3])} ...", file=sys.stderr)
+            print(f"deploy to {host} failed at: {' '.join(exc.cmd[:3])} ...", file=sys.stderr)
             return 1
     return 0
 

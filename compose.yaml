@@ -29,10 +29,10 @@ services:
 
   jupyter:
     <<: *app
-    command: >
-      jupyter lab --ip 0.0.0.0 --no-browser --allow-root
-      --notebook-dir /notebooks
-      --IdentityProvider.token=${JUPYTER_TOKEN:?set JUPYTER_TOKEN in .env}
+    command: cg jupyter --host 0.0.0.0
+    environment:
+      CG_DATA_DIR: /data
+      CG_NOTEBOOK_DIR: /notebooks
     ports: ["8888:8888"]
     volumes:
       - ${CG_DATA_DIR:-./data}:/data

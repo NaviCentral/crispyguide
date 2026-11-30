@@ -6,6 +6,7 @@ import argparse
 import functools
 import http.server
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -89,17 +90,48 @@ def cmd_mirror(settings, args) -> int:
     return 0
 
 
+def _run_python_module(argv: list[str]) -> int:
+    """Run `python -m ...`, replacing this process where the OS supports it.
+
+    Replacing the process means a service manager (launchd, systemd) stops and
+    restarts the server itself rather than a wrapper around it.
+    """
+    cmd = [sys.executable, "-m", *argv]
+    if os.name == "posix":
+        os.execv(sys.executable, cmd)
+    return subprocess.call(cmd)
+
+
 def cmd_web(settings, args) -> int:
     app = Path(__file__).parent / "web" / "app.py"
-    return subprocess.call(
+    return _run_python_module(
         [
-            sys.executable, "-m", "streamlit", "run", str(app),
+            "streamlit", "run", str(app),
             "--server.address", args.host,
             "--server.port", str(args.port),
             "--server.headless", "true",
             "--browser.gatherUsageStats", "false",
         ]
     )
+
+
+def cmd_jupyter(settings, args) -> int:
+    # Jupyter reads JUPYTER_TOKEN from the environment, which config.load() fills
+    # from .env. Passing it as an argument would expose it in the process list.
+    if not os.environ.get("JUPYTER_TOKEN"):
+        log.error("JUPYTER_TOKEN is not set; add it to .env before starting JupyterLab")
+        return 1
+    settings.notebook_dir.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "jupyterlab",
+        "--ip", args.host,
+        "--port", str(args.port),
+        "--no-browser",
+        f"--ServerApp.root_dir={settings.notebook_dir}",
+    ]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:  # inside the container
+        argv.append("--allow-root")
+    return _run_python_module(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,6 +169,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8501)
     p.set_defaults(fn=cmd_web)
+
+    p = sub.add_parser("jupyter", help="start JupyterLab (needs JUPYTER_TOKEN and the research extra)")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8888)
+    p.set_defaults(fn=cmd_jupyter)
 
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

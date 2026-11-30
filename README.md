@@ -35,13 +35,20 @@ cg web                                  # http://localhost:8501
 
 ## Server setup (haruhi)
 
-1. Install Docker Desktop or OrbStack.
-2. Create `~/crispyguide/.env` from `.env.example`, and set `SHARADAR_API_KEY`, `JUPYTER_TOKEN`, and
-   `CG_DATA_DIR` (a directory on the large disk).
-3. From the development machine: `python scripts/deploy.py haruhi`
-4. `docker compose run --rm web cg backfill` for the first load.
+The services run natively under `launchd` as the `quant` account, start at boot
+with nobody logged in, and restart if they crash.
 
-After that the scheduler reloads changed tables every day at 06:30 local time.
+1. Install Python 3.13 with Homebrew (from an admin account).
+2. From the development machine: `python scripts/deploy.py haruhi`. This creates
+   `~/crispyguide` and its `.venv`.
+3. As `quant`, create `~/crispyguide/.env` from `.env.example` and set
+   `SHARADAR_API_KEY` and `JUPYTER_TOKEN`.
+4. From an admin account, once:
+   `sudo bash /Users/quant/crispyguide/deploy/macos/install-services.sh quant`
+5. As `quant`, the first load: `cd ~/crispyguide && .venv/bin/cg backfill`
+
+After that the scheduler reloads changed tables every day at 06:30 local time,
+and each deploy restarts the services. Logs are in `~/crispyguide/logs/`.
 
 | Service | Address |
 |---|---|
@@ -49,24 +56,36 @@ After that the scheduler reloads changed tables every day at 06:30 local time.
 | Lake file server for workers | `http://haruhi.home.arpa:8502` |
 | JupyterLab | `http://haruhi.home.arpa:8888` |
 
-Only Jupyter has a token. Keep these ports on the LAN. Access from outside goes through
-the VPN on the router. Do not forward them on the router.
+Only Jupyter has a token. Keep these ports on the LAN. Access from outside goes
+through the VPN on the router. Do not forward them on the router.
 
-To run without Docker, install the package and run `cg schedule`, `cg web
---host 0.0.0.0` and `cg serve-lake --host 0.0.0.0` as background services.
+Re-run the install script only when the service definitions change. For a
+Linux server, `compose.yaml` runs the same services in Docker instead.
 
 ## Worker setup (friday)
 
-Deploy with `python scripts/deploy.py friday`, then on friday:
+The code runs in WSL2 (Ubuntu 24.04), not on Windows itself: Smart App Control
+blocks Python's unsigned compiled modules on the Windows side. WSL2 needs CPU
+virtualisation (Intel VT-x) enabled in the BIOS.
+
+One-time setup, from an administrator PowerShell on friday:
 
 ```
-cd crispyguide
-.venv\Scripts\cg mirror http://haruhi.home.arpa:8502          # copies only tables that changed
+wsl --install -d Ubuntu-24.04 --no-launch
+wsl -d Ubuntu-24.04 -u root -- bash -c "useradd -m -s /bin/bash -G sudo stebe; printf '[user]\ndefault=stebe\n' >> /etc/wsl.conf; apt-get update && apt-get install -y python3-venv"
+wsl --terminate Ubuntu-24.04
 ```
 
-Windows and Linux both work. Set `CG_DATA_DIR` in `.env` to choose where the
-copy lives.
+Then deploy with `python scripts/deploy.py friday`, and on friday:
 
+```
+wsl
+cd ~/crispyguide
+.venv/bin/cg mirror http://haruhi.home.arpa:8502    # copies only tables that changed
+```
+
+Keep the lake inside the Linux filesystem (the default, `~/crispyguide/data`);
+reading it through `/mnt/c` is much slower.
 ## Commands
 
 | Command | What it does |
@@ -79,6 +98,7 @@ copy lives.
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
 | `cg web` | Start the web interface |
+| `cg jupyter` | Start JupyterLab (needs `JUPYTER_TOKEN`) |
 
 ## Upgrading the history tier
 
@@ -108,7 +128,8 @@ python scripts/deploy.py friday
 python scripts/deploy.py haruhi
 ```
 
-This copies the committed `HEAD` to `~/crispyguide` on the target, then
-installs it (friday) or rebuilds the compose stack (haruhi). It needs SSH key
-access and git on the target, and uses the `friday` and `haruhi` host aliases
-in `~/.ssh/config`. Each target keeps its own `.env`, which is never copied.
+This copies the committed `HEAD` to `~/crispyguide` on the target (inside WSL
+on friday) and installs it; on haruhi it also restarts the services. It needs SSH
+key access and git on the target, and uses the `friday` and `haruhi` host
+aliases in `~/.ssh/config`. Run it from PowerShell, not Git Bash, so it can use
+the Windows SSH agent. Each target keeps its own `.env`, which is never copied.
