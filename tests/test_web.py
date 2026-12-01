@@ -112,6 +112,18 @@ def test_portfolio_pages_build_and_save_a_plan(start):
     assert "Not in plan" in [m.label for m in at.metric]  # the journal shows the plan
 
 
+def test_an_all_cash_account_shows_its_cash(start):
+    run, data_dir = start
+    account = db.create_account(data_dir, "Webull cash 6187", "webull")
+    calendar = build_lake(data_dir / "lake").calendar
+    db.save_snapshot(data_dir, account, calendar[-1],
+                     pd.DataFrame(columns=["symbol", "quantity"]), cash=100.0)
+    at = run()
+    assert not at.exception
+    assert ("Cash", "$100") in [(m.label, m.value) for m in at.metric]
+    assert any("no risk to measure" in i.value for i in at.info)
+
+
 def test_broker_sync_from_the_portfolio_tab(start, monkeypatch):
     from crispyguide.portfolio import sync
 

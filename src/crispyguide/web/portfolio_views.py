@@ -231,8 +231,11 @@ def _performance_and_risk(data, data_dir, account, current, key) -> None:
             st.dataframe(equity.rename(columns=names), column_config={
                 n: _money(n) for n in names.values()})
 
-    result = _risk(data, current, key)
     st.markdown("**Risk**")
+    if current.table.empty:
+        st.info("No open positions, so there's no risk to measure.")
+        return
+    result = _risk(data, current, key)
     tiles = st.columns(4)
     tiles[0].metric("Beta to SPY", f"{result.beta:.2f}", help="From the past year of daily returns.")
     tiles[1].metric("Volatility", f"{result.volatility:.1%}",

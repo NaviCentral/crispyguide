@@ -70,9 +70,16 @@ class Holdings:
         return float(self.table["value"].sum())
 
 
-def _records(data: Dataset, data_dir: Path, account: int) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Snapshots and trades for an account, on today's tickers and share basis."""
+def _records(data: Dataset, data_dir: Path, account: int):
+    """An account's snapshots and trades, on today's tickers and share basis.
+
+    Returns (snapshots: as_of and cash, one row each; their positions; trades).
+    Snapshots come from their own table: one with no positions (all cash, or
+    everything sold) still counts.
+    """
     adjuster = Adjuster(data.corporate_actions())
+    meta = db.snapshots(data_dir, account)[["as_of", "cash"]]
+    meta["as_of"] = as_dates(meta["as_of"])
     snaps = db.snapshot_positions(data_dir, account)
     trades = db.trades(data_dir, account)
     snaps["as_of"] = as_dates(snaps["as_of"])
@@ -84,7 +91,7 @@ def _records(data: Dataset, data_dir: Path, account: int) -> tuple[pd.DataFrame,
         frame[price] = frame[price] / factor
     if not trades.empty:
         trades["signed"] = np.where(trades["side"] == "buy", 1.0, -1.0) * trades["quantity"]
-    return snaps, trades
+    return meta, snaps, trades
 
 
 def _fill(book: dict[str, list[float]], symbol: str, signed: float, price: float) -> float:
@@ -115,12 +122,12 @@ def _fill(book: dict[str, list[float]], symbol: str, signed: float, price: float
 
 def holdings(data: Dataset, data_dir: Path, account: int, as_of=None) -> Holdings:
     as_of = data.calendar[-1] if as_of is None else pd.Timestamp(as_of)
-    snaps, trades = _records(data, data_dir, account)
-    base = snaps[snaps["as_of"] <= as_of]
-    since = base["as_of"].max() if not base.empty else None
+    meta, snaps, trades = _records(data, data_dir, account)
+    eligible = meta[meta["as_of"] <= as_of]
+    since = eligible["as_of"].max() if not eligible.empty else None
     book: dict[str, list[float]] = {}
     if since is not None:
-        for row in base[base["as_of"] == since].itertuples():
+        for row in snaps[snaps["as_of"] == since].itertuples():
             if row.quantity:
                 book[row.symbol] = [row.quantity, row.cost_basis
                                     if pd.notna(row.cost_basis) else float("nan")]
@@ -132,8 +139,7 @@ def holdings(data: Dataset, data_dir: Path, account: int, as_of=None) -> Holding
         realized += _fill(book, t.symbol, t.signed, t.price) - t.fees
     cash = None
     if since is not None:
-        meta = db.snapshots(data_dir, account)
-        base_cash = meta.loc[meta["as_of"] == since.date().isoformat(), "cash"]
+        base_cash = eligible.loc[eligible["as_of"] == since, "cash"]
         if len(base_cash) and pd.notna(base_cash.iloc[0]):
             spent = (applied["signed"] * applied["price"]).sum() + applied["fees"].sum() \
                 if len(applied) else 0.0
@@ -170,8 +176,8 @@ def holdings(data: Dataset, data_dir: Path, account: int, as_of=None) -> Holding
 
 def daily_quantities(data: Dataset, data_dir: Path, account: int) -> pd.DataFrame:
     """Shares held at each close (today's basis): dates x symbols, from the first record."""
-    snaps, trades = _records(data, data_dir, account)
-    starts = [d for d in (snaps["as_of"].min(), trades["trade_date"].min()) if pd.notna(d)]
+    meta, snaps, trades = _records(data, data_dir, account)
+    starts = [d for d in (meta["as_of"].min(), trades["trade_date"].min()) if pd.notna(d)]
     if not starts:
         return pd.DataFrame()
     calendar = data.calendar[data.calendar >= min(starts)]
@@ -180,12 +186,14 @@ def daily_quantities(data: Dataset, data_dir: Path, account: int) -> pd.DataFram
     book: dict[str, float] = {}
     rows = []
     # Records dated on non-trading days count at the next close.
-    pending_snaps = sorted(by_snapshot)
+    pending_snaps = sorted(meta["as_of"])
     pending_trades = sorted(by_day)
     for day in calendar:
         while pending_snaps and pending_snaps[0] <= day:
             snapshot_date = pending_snaps.pop(0)
-            book = {r.symbol: r.quantity for r in by_snapshot[snapshot_date].itertuples()}
+            positions = by_snapshot.get(snapshot_date)  # None: the snapshot held no positions
+            book = {} if positions is None else {
+                r.symbol: r.quantity for r in positions.itertuples()}
             # Trades on or before a snapshot's date are already in it.
             while pending_trades and pending_trades[0] <= snapshot_date:
                 pending_trades.pop(0)

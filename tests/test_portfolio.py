@@ -126,6 +126,23 @@ def test_holdings_replay_trades_from_the_latest_snapshot(tmp_path, dataset):
     assert before_split.realized == 0
 
 
+def test_a_snapshot_with_no_positions_still_counts(tmp_path, dataset):
+    """All cash, or everything sold: the snapshot still resets holdings and carries cash."""
+    account = db.create_account(tmp_path, "Webull")
+    db.save_snapshot(tmp_path, account, DATES[300],
+                     pd.DataFrame({"symbol": ["S03"], "quantity": [10]}), cash=50.0)
+    db.save_snapshot(tmp_path, account, DATES[350],
+                     pd.DataFrame(columns=["symbol", "quantity"]), cash=400.0)
+    now = holdings.holdings(dataset, tmp_path, account)
+    assert now.table.empty and now.since == DATES[350] and now.cash == 400.0
+
+    held = holdings.daily_quantities(dataset, tmp_path, account)
+    assert held.loc[DATES[340], "S03"] == 10 and held.loc[DATES[360]].sum() == 0
+
+    tl = trades.trade_list(strategies.make("etf-rotation"), dataset, now, cash=now.cash)
+    assert tl.capital == 400.0 and len(tl.orders) > 0
+
+
 def test_cash_follows_trades_after_the_snapshot(tmp_path, dataset):
     account = db.create_account(tmp_path, "Webull")
     db.save_snapshot(tmp_path, account, DATES[300],
