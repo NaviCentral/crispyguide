@@ -199,7 +199,9 @@ class Dataset:
         Columns: date, ticker, name, sector, industry, price (unadjusted close),
         adv (average daily dollar volume over the last 63 sessions), adv_days,
         marketcap (USD millions), and from the latest trailing-twelve-month filing
-        made on or before the date: filed, ebit, debt, cashneq, equity, gp, assets.
+        made on or before the date: filed, ebit, debt, cashneq, equity, gp, assets,
+        revenue, netinc, ncfo, fcf. revenue_prior and assets_prior are from the
+        filing for the same period a year earlier, if that too was public by then.
         """
         if not len(dates):
             return pd.DataFrame()
@@ -220,23 +222,34 @@ class Dataset:
                              ROWS BETWEEN {ADV_WINDOW - 1} PRECEDING AND CURRENT ROW)
             ),
             fund AS (
-                SELECT rd.asof, f.ticker, f.date AS filed, f.ebit, f.debt, f.cashneq,
-                       f.equity, f.gp, f.assets
+                SELECT rd.asof, f.ticker, f.calendardate, f.date AS filed, f.ebit, f.debt,
+                       f.cashneq, f.equity, f.gp, f.assets, f.revenue, f.netinc, f.ncfo, f.fcf
                 FROM rd JOIN fundamentals f
                   ON f.dimension = 'ART' AND f.date <= rd.asof
                  AND f.date > rd.asof - INTERVAL {FUNDAMENTALS_MAX_AGE_DAYS} DAY
                 QUALIFY row_number() OVER (
                     PARTITION BY rd.asof, f.ticker ORDER BY f.calendardate DESC, f.date DESC) = 1
+            ),
+            prior AS (
+                SELECT fund.asof, fund.ticker, p.revenue AS revenue_prior,
+                       p.assets AS assets_prior
+                FROM fund JOIN fundamentals p
+                  ON p.ticker = fund.ticker AND p.dimension = 'ART' AND p.date <= fund.asof
+                 AND p.calendardate = CAST(fund.calendardate - INTERVAL 1 YEAR AS DATE)
+                QUALIFY row_number() OVER (
+                    PARTITION BY fund.asof, fund.ticker ORDER BY p.date DESC) = 1
             )
             SELECT px.date, px.ticker, cand.name, cand.sector, cand.industry,
                    px.closeunadj AS price, px.adv, px.adv_days, d.marketcap,
                    fund.filed, fund.ebit, fund.debt, fund.cashneq, fund.equity,
-                   fund.gp, fund.assets
+                   fund.gp, fund.assets, fund.revenue, fund.netinc, fund.ncfo, fund.fcf,
+                   prior.revenue_prior, prior.assets_prior
             FROM px
             JOIN rd ON px.date = rd.asof
             JOIN cand ON cand.ticker = px.ticker
             LEFT JOIN daily d ON d.ticker = px.ticker AND d.date = px.date
             LEFT JOIN fund ON fund.ticker = px.ticker AND fund.asof = px.date
+            LEFT JOIN prior ON prior.ticker = px.ticker AND prior.asof = px.date
             ORDER BY px.date, px.ticker
             """,
             {

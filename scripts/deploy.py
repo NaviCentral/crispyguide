@@ -36,7 +36,7 @@ HARUHI = " && ".join(
         "cd crispyguide",
         "{ [ -x .venv/bin/python ] || /opt/homebrew/bin/python3.13 -m venv .venv; }",
         ".venv/bin/python -m pip install -q --upgrade pip",
-        ".venv/bin/python -m pip install -q -e '.[research,webull,ask]'",
+        ".venv/bin/python -m pip install -q -e '.[research,webull,ask,ml]'",
         "if [ -f /Library/LaunchDaemons/com.crispyguide.web.plist ]; then "
         + " && ".join(
             f"sudo -n /bin/launchctl kickstart -k system/com.crispyguide.{s}" for s in SERVICES
@@ -58,7 +58,7 @@ FRIDAY = (
     f"rm -f {FRIDAY_WINDOWS_HOME}/{BUNDLE}; "
     "[ -x .venv/bin/python ] || python3 -m venv .venv; "
     ".venv/bin/python -m pip install -q --upgrade pip; "
-    ".venv/bin/python -m pip install -q -e .; "
+    ".venv/bin/python -m pip install -q -e '.[ml]'; "
     'echo installed in WSL"'
 )
 

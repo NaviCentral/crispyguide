@@ -22,6 +22,7 @@ LABELS = {
     "price": "Price",
     "marketcap": "Market cap ($M)",
     "momentum": "Momentum (12m skip 1m)",
+    "mom_12_1": "Momentum (12m skip 1m)",
     "earnings_yield": "EBIT / EV",
     "book_to_market": "Book / market",
     "gross_profitability": "Gross profit / assets",
@@ -31,7 +32,7 @@ LABELS = {
     "score": "Score",
     "beats_cash": "Beats T-bills",
 }
-PERCENT = {"target", "weight", "momentum", "earnings_yield", "gross_profitability"}
+PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability"}
 DECIMAL = {"book_to_market", "momentum_rank", "value_rank", "quality_rank", "score"}
 
 
@@ -124,13 +125,16 @@ def strategy_sidebar():
 
 
 def screener_tab(strategy, data: Dataset) -> None:
-    key = json.dumps([data.version, strategy.name, strategies.params_dict(strategy)])
+    model = strategy.cache_key(data) if hasattr(strategy, "cache_key") else None
+    key = json.dumps([data.version, strategy.name, strategies.params_dict(strategy), model])
     try:
         date, table, weights = _screen(strategy, data, key)
     except ValueError as exc:
         st.error(str(exc))
         return
     st.subheader(f"{strategy.title}, as of the close on {date:%Y-%m-%d}")
+    if hasattr(strategy, "status"):
+        st.caption(strategy.status(data))
     st.caption(
         f"{len(table):,} eligible. Backtests assume you trade at the next day's close."
     )

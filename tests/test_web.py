@@ -241,6 +241,25 @@ def test_ticker_tab_names_units_and_separates_thousands(start, symbol, unit, rev
                for spec in chart_specs(at) for layer in spec.get("layer", []))  # the price
 
 
+def test_screener_ranks_with_a_trained_model(start):
+    pytest.importorskip("xgboost")
+    from crispyguide.ml import train
+
+    run, data_dir = start
+    at = run()
+    by_label(at.sidebar.selectbox, "Strategy").set_value("ml-stocks").run()
+    assert any("scripts/ml.py train" in e.value for e in at.error)  # nothing trained yet
+
+    train.train(build_lake(data_dir / "lake"), data_dir, min_train_months=3, log=lambda m: None)
+    at = run()
+    by_label(at.sidebar.selectbox, "Strategy").set_value("ml-stocks").run()
+    assert not at.exception and not any("ml.py" in e.value for e in at.error)
+    assert any("Gradient-boosted trees (XGBoost) trained" in c.value for c in at.caption)
+    by_label(at.button, "Run backtest").click().run()
+    assert not at.exception
+    assert "CAGR" in [m.label for m in at.metric]
+
+
 def test_password_gate(start):
     run, _ = start
     at = run(password="correct horse")

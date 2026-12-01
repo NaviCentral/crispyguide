@@ -19,6 +19,7 @@ dependencies = [
 [project.optional-dependencies]
 webull = ["webull-openapi-python-sdk>=3.1,<4"]
 ask = ["anthropic>=2.15,<3"]
+ml = ["xgboost>=3.4,<4"]
 research = ["jupyterlab>=4"]
 dev = ["pytest>=8"]
 

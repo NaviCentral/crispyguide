@@ -73,11 +73,13 @@ def synthetic_tables(fund_drift=0.0004):
         stocks.append(price_frame(ticker, closes, dates))
         daily.append(pd.DataFrame({"ticker": ticker, "date": dates, "marketcap": closes * 50.0}))
         for q in quarter_ends:
+            ebit, equity, gp = rng.uniform(1e7, 2e8), rng.uniform(2e8, 1e9), rng.uniform(1e8, 5e8)
             fundamentals.append(
                 {"ticker": ticker, "dimension": "ART", "calendardate": q,
-                 "date": q + pd.Timedelta(days=40), "ebit": rng.uniform(1e7, 2e8),
-                 "debt": 2e8, "cashneq": 1e8, "equity": rng.uniform(2e8, 1e9),
-                 "gp": rng.uniform(1e8, 5e8), "assets": 1e9}
+                 "date": q + pd.Timedelta(days=40), "ebit": ebit, "debt": 2e8, "cashneq": 1e8,
+                 "equity": equity, "gp": gp, "assets": 1e9,
+                 # Derived, so the random draws stay as they were.
+                 "revenue": 2.5 * gp, "netinc": 0.7 * ebit, "ncfo": 0.9 * ebit, "fcf": 0.6 * ebit}
             )
             # Quarterly results for the Ticker tab: S00 is large, S05 reports at 30 to the
             # dollar. Fixed numbers, so the random draws above stay as they were.

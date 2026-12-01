@@ -214,13 +214,16 @@ class StockFactors:
         return tables
 
     def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
-        p = self.params
-        ranks = table["rank"]
-        keep = ranks.reindex(previous).dropna()
-        keep = keep[keep <= p.keep_rank].sort_values().index[: p.top_n].tolist()
-        fill = [t for t in ranks.sort_values().index if t not in keep][: p.top_n - len(keep)]
-        chosen = keep + fill
-        return pd.Series(1.0 / len(chosen), index=chosen) if chosen else pd.Series(dtype=float)
+        return top_with_buffer(table["rank"], previous, self.params.top_n, self.params.keep_rank)
+
+
+def top_with_buffer(ranks: pd.Series, previous: pd.Index, top_n: int, keep_rank: int) -> pd.Series:
+    """Equal weights in the top_n, keeping earlier holdings still ranked keep_rank or better."""
+    keep = ranks.reindex(previous).dropna()
+    keep = keep[keep <= keep_rank].sort_values().index[:top_n].tolist()
+    fill = [t for t in ranks.sort_values().index if t not in keep][: top_n - len(keep)]
+    chosen = keep + fill
+    return pd.Series(1.0 / len(chosen), index=chosen) if chosen else pd.Series(dtype=float)
 
 
 # ---------------------------------------------------------------- ETF rotation
@@ -319,11 +322,90 @@ class EtfRotation:
         return pd.Series(weights)
 
 
+# ---------------------------------------------------------------- model-ranked stocks
+
+ML_MODELS = ("xgb", "ridge")
+
+
+@dataclass(frozen=True)
+class MlStockParams:
+    model: str = param(
+        "xgb",
+        "Which trained model ranks the stocks. xgb: gradient-boosted trees. ridge: a linear "
+        "model, the baseline the trees have to beat.",
+        choices=ML_MODELS,
+    )
+    top_n: int = param(20, "Number of stocks held, equally weighted.")
+    keep_rank: int = param(
+        40,
+        "Keep a holding while its rank is this or better, even if it has dropped out of "
+        "the top. Cuts turnover; set it equal to top_n to turn it off.",
+    )
+    rebalance: str = param(
+        "monthly", "The models learn monthly holding periods, so only monthly.",
+        choices=("monthly",),
+    )
+    cost_bps: float = param(
+        10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
+    )
+
+
+class MlStocks:
+    name = "ml-stocks"
+    title = "Model-ranked stocks"
+    description = (
+        "US common stocks ranked by a model trained on 21 factors (momentum, reversal, "
+        "volatility, beta, size, liquidity, value, quality and growth) to predict the next "
+        "month's return, holding the top N equally weighted. The universe is stock-factors' "
+        "default one. Backtests replay predictions made walk-forward, each by a model "
+        "trained only on months already complete, so they start once two years of history "
+        "were available to learn from."
+    )
+    warmup = 12 * MONTH
+    factor_columns = ("score",)
+    display_columns = (
+        "rank", "name", "sector", "price", "marketcap", "mom_12_1", "earnings_yield",
+        "book_to_market", "gross_profitability", "score",
+    )
+
+    def __init__(self, params: MlStockParams | None = None):
+        self.params = validate(params or MlStockParams())
+        p = self.params
+        if p.top_n < 1 or p.keep_rank < p.top_n:
+            raise ValueError("top_n must be at least 1 and keep_rank at least top_n")
+
+    def prices(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_prices()
+
+    def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
+        from ..ml import predict  # the ML code builds on this module
+
+        return predict.ranked(data, self.params.model, dates)
+
+    def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
+        return top_with_buffer(table["rank"], previous, self.params.top_n, self.params.keep_rank)
+
+    def status(self, data: Dataset) -> str:
+        from ..ml import predict
+
+        return predict.status(data, self.params.model)
+
+    def cache_key(self, data: Dataset) -> str:
+        """Changes when the model is retrained, so cached screens are redone."""
+        from ..ml import predict
+
+        try:
+            return predict.meta(data, self.params.model)["trained_at"]
+        except ValueError:
+            return ""
+
+
 # ---------------------------------------------------------------- registry
 
 STRATEGIES = {cls.name: (cls, params) for cls, params in [
     (StockFactors, StockFactorParams),
     (EtfRotation, EtfRotationParams),
+    (MlStocks, MlStockParams),
 ]}
 
 

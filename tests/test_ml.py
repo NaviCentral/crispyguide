@@ -1,0 +1,166 @@
+"""The ML pipeline on the synthetic lake: features use only what was public, labels
+are the next holding period, training never learns from a month before its returns
+are complete, and trained models plug into the backtester and the screener."""
+
+import shutil
+
+import pandas as pd
+import pytest
+from synthetic import DATES, build_lake, synthetic_tables
+
+from crispyguide.ml import features, predict, train
+from crispyguide.research import backtest, strategies
+from crispyguide.research.data import rebalance_dates
+
+MIN = 3  # months before the first prediction: the synthetic lake has about nine
+
+
+def signals(data):
+    return [d for d in rebalance_dates(data.calendar, "monthly")
+            if data.calendar.get_loc(d) >= features.WARMUP]
+
+
+def quiet(message):
+    pass
+
+
+def rewrite_after(tables, cutoff):
+    """Change every price after the cutoff, differently for different stocks, and add a
+    filing the day after with enormous profits."""
+    for name in ("stocks", "daily", "funds"):
+        frame = tables[name]
+        later = frame["date"] > cutoff
+        odd = frame["ticker"].str[-1].isin(list("13579"))
+        for column in ("close", "closeadj", "closeunadj", "marketcap"):
+            if column in frame:
+                frame.loc[later & odd, column] *= 3
+                frame.loc[later & ~odd, column] *= 0.5
+    fundamentals = tables["fundamentals"]
+    late = fundamentals[fundamentals["dimension"] == "ART"].groupby("ticker").tail(1).copy()
+    late["calendardate"] = cutoff
+    late["date"] = cutoff + pd.Timedelta(days=1)
+    for column in ("ebit", "gp", "revenue", "netinc", "ncfo", "fcf", "equity"):
+        late[column] = 1e12
+    tables["fundamentals"] = pd.concat([fundamentals, late])
+    return tables
+
+
+def test_features_use_only_what_was_public_on_the_date(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    signal = signals(data)[3]
+    before = features.build(data, [signal])
+    rewritten = build_lake(tmp_path / "rewritten", rewrite_after(synthetic_tables(), signal))
+    after = features.build(rewritten, [signal])
+    assert len(before) > 20 and before[list(features.FEATURES)].notna().mean().min() > 0.5
+    pd.testing.assert_frame_equal(before, after)
+
+
+def test_labels_are_the_next_holding_period(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    dates = signals(data)
+    labels, known_on = features.forward_returns(data, dates)
+    calendar, prices = data.calendar, data.stock_prices()
+    start = calendar[calendar.get_loc(dates[0]) + 1]  # bought at the next day's close
+    end = calendar[calendar.get_loc(dates[1]) + 1]  # sold at the next rebalance's trade
+    got = labels[labels["date"] == dates[0]].set_index("ticker")["forward_return"]
+    assert got["S03"] == pytest.approx(prices.loc[end, "S03"] / prices.loc[start, "S03"] - 1)
+    assert known_on[dates[0]] == end and dates[-1] not in known_on
+    after_delisting = [d for d in known_on if d > DATES[300]][0]
+    held_as_cash = labels[(labels["date"] == after_delisting) & (labels["ticker"] == "S39")]
+    assert held_as_cash["forward_return"].iloc[0] == 0.0
+
+
+def test_walk_forward_only_learns_from_months_already_complete(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    dates = signals(data)
+    frame = features.build(data, dates)
+    labels, known_on = features.forward_returns(data, dates)
+    frame = frame.merge(labels, on=["date", "ticker"], how="left")
+    wf = train.walk_forward(frame, known_on, "ridge", min_train_months=MIN)
+    assert len(wf.windows) >= 3 and wf.windows["months"].iloc[0] == MIN
+    for w in wf.windows.itertuples():
+        assert w.label_through <= w.date  # every return learned from had finished
+        assert w.last <= dates[dates.index(w.date) - 2]  # so the month before never counts
+    assert set(wf.predictions["date"]) == set(wf.windows["date"])
+
+
+def test_predictions_dont_change_when_the_future_does(tmp_path):
+    data = build_lake(tmp_path / "a" / "lake")
+    cutoff = signals(data)[-3]
+    train.train(data, tmp_path / "a", min_train_months=MIN, model_names=("ridge",), log=quiet)
+    rewritten = build_lake(tmp_path / "b" / "lake", rewrite_after(synthetic_tables(), cutoff))
+    train.train(rewritten, tmp_path / "b", min_train_months=MIN, model_names=("ridge",),
+                log=quiet)
+
+    def up_to_cutoff(folder):
+        p = pd.read_parquet(folder / "ml" / "ridge" / "predictions.parquet")
+        return p[p["date"] <= cutoff].reset_index(drop=True)
+
+    before, after = up_to_cutoff(tmp_path / "a"), up_to_cutoff(tmp_path / "b")
+    assert before["date"].nunique() >= 2
+    pd.testing.assert_frame_equal(before, after)
+    # And the rewrite did change what came after, so the test can tell.
+    later = pd.read_parquet(tmp_path / "b" / "ml" / "ridge" / "predictions.parquet")
+    assert len(later) > len(after)
+
+
+@pytest.mark.parametrize("model", ["ridge", "xgb"])
+def test_a_trained_model_ranks_for_the_backtester_and_screener(tmp_path, model):
+    if model == "xgb":
+        pytest.importorskip("xgboost")
+    data = build_lake(tmp_path / "lake")
+    report = train.train(data, tmp_path, min_train_months=MIN, model_names=(model,), log=quiet)
+    evaluation = report["models"][model]["evaluation"]
+    assert evaluation["months"] >= 3 and -1 <= evaluation["mean_ic"] <= 1
+    assert report["models"]["stock-factors"]["evaluation"]["months"] == evaluation["months"]
+
+    strategy = strategies.make("ml-stocks", {"model": model, "top_n": "5", "keep_rank": "10"})
+    result = backtest.run(strategy, data)
+    meta = predict.meta(data, model)
+    assert str(result.rebalances["signal_date"].min().date()) == meta["first_prediction"]
+    assert result.ic_summary is not None and (result.holdings["weight"] > 0).all()
+    date, table, weights = backtest.screen(strategy, data)
+    assert len(weights) == 5 and table["rank"].iloc[0] == 1
+    assert "trained" in strategy.status(data) and strategy.cache_key(data)
+
+
+def test_dates_after_training_are_scored_by_the_final_model(tmp_path):
+    cut = DATES[-45]
+    full = synthetic_tables()
+    short = {name: t[t["date"] <= cut] if "date" in t else t for name, t in full.items()}
+    trained = build_lake(tmp_path / "then" / "lake", short)
+    train.train(trained, tmp_path / "then", min_train_months=MIN, model_names=("ridge",),
+                log=quiet)
+    now = build_lake(tmp_path / "now" / "lake", full)
+    shutil.copytree(tmp_path / "then" / "ml", tmp_path / "now" / "ml")
+
+    dates = signals(now)
+    since = [d for d in dates if d > cut]
+    tables = predict.ranked(now, "ridge", dates)
+    assert since and set(since) <= set(tables)  # scored by the final model
+    assert dates[0] not in tables  # before any honest prediction: none
+    stored = pd.read_parquet(tmp_path / "now" / "ml" / "ridge" / "predictions.parquet")
+    assert set(tables) == (set(stored["date"]) & set(dates)) | set(since)
+
+
+def test_without_a_trained_model_the_strategy_says_how_to_train_one(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    with pytest.raises(ValueError, match="scripts/ml.py train"):
+        backtest.screen(strategies.make("ml-stocks"), data)
+
+
+def test_the_command_line_trains_and_reports(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("xgboost")
+    from crispyguide import cli
+
+    build_lake(tmp_path / "lake")
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    assert cli.main(["ml", "status"]) == 1
+    assert cli.main(["ml", "train", "--device", "cpu", "--min-train-months", str(MIN)]) == 0
+    capsys.readouterr()
+    assert cli.main(["ml", "status"]) == 0
+    out = capsys.readouterr().out
+    for title in ("Gradient-boosted trees", "Linear (ridge regression)", "Stock-factors score"):
+        assert title in out
+    assert cli.main(["ml", "train", "--device", "cpu", "--min-train-months", "50"]) == 2

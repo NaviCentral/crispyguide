@@ -372,6 +372,57 @@ def cmd_ask(settings, args) -> int:
     return 0 if answer.stop_reason == "end_turn" else 1
 
 
+def _print_ml_report(report: dict) -> None:
+    print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
+          f"({report['device']}), data through {report['data_through']}: "
+          f"{report['months']} month ends, {report['months_with_returns']} with returns")
+    print(f"\n{'':<36}{'months':>7}{'mean IC':>9}{'t-stat':>8}{'IC > 0':>8}"
+          f"{'best-worst':>12}{'best-avg':>10}")
+    for name, m in report["models"].items():
+        e = m["evaluation"]
+        if not e.get("months"):
+            print(f"{m['title']:<36}{0:>7}")
+            continue
+        t = "" if e["ic_t_stat"] is None else f"{e['ic_t_stat']:.2f}"
+        print(f"{m['title']:<36}{e['months']:>7}{e['mean_ic']:>9.3f}{t:>8}"
+              f"{e['months_ic_positive']:>8.0%}{e['top_minus_bottom_a_year']:>12.1%}"
+              f"{e['top_minus_average_a_year']:>10.1%}")
+    first = next(iter(report["models"].values()))["evaluation"]
+    if first.get("months"):
+        print(f"\nOut of sample, {first['first']} to {first['last']}. IC: rank correlation of "
+              "score with the next month's return.\nbest-worst and best-avg: the best-scored "
+              "fifth's return less the worst fifth's, and less the average stock's, a year.")
+    for name, m in report["models"].items():
+        if m.get("importance"):
+            top = ", ".join(f"{k} {v:+.3f}" if name == "ridge" else f"{k} {v:.0%}"
+                            for k, v in list(m["importance"].items())[:6])
+            print(f"{name} leans on: {top}")
+
+
+@_research_command
+def cmd_ml(settings, args) -> int:
+    import shutil
+
+    from .ml import train as ml_train
+    from .research.data import Dataset
+
+    if args.action == "status":
+        report = ml_train.report(settings.data_dir)
+        if report is None:
+            print("no models trained yet: python scripts/ml.py train (dev machine), "
+                  "or cg ml train")
+            return 1
+        _print_ml_report(report)
+        return 0
+    device = args.device
+    if device == "auto":
+        device = "cuda" if shutil.which("nvidia-smi") else "cpu"
+    report = ml_train.train(Dataset(settings.lake), settings.data_dir, device,
+                            args.min_train_months, log=log.info)
+    _print_ml_report(report)
+    return 0
+
+
 def _run_python_module(argv: list[str]) -> int:
     """Run `python -m ...`, replacing this process where the OS supports it.
 
@@ -519,6 +570,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                    help="list the last N questions asked (default 20)")
     p.set_defaults(fn=cmd_ask)
+
+    p = sub.add_parser("ml", help="train and check the models behind the ml-stocks strategy")
+    actions = p.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("train", help="train walk-forward and save the models (a minute or two)")
+    a.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto",
+                   help="where XGBoost trains (default: the GPU if there is one)")
+    a.add_argument("--min-train-months", type=int, default=24, metavar="N",
+                   help="complete months a model needs before its first prediction (default 24)")
+    actions.add_parser("status", help="how the trained models ranked, out of sample")
+    p.set_defaults(fn=cmd_ml)
 
     p = sub.add_parser("web", help="start the web interface")
     p.add_argument("--host", default="127.0.0.1")

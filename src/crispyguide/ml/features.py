@@ -1,0 +1,170 @@
+"""The factor library: what the models learn from, as known at the close of each date.
+
+Every feature uses prices up to the date and fundamentals filed by it (the same
+point-in-time snapshot the stock-factors strategy uses). The label is the return
+a monthly rebalance would earn: from the trade after one signal date to the trade
+after the next, with a delisted stock held as cash, exactly as the backtester does.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import asdict, dataclass
+
+import numpy as np
+import pandas as pd
+
+from ..research.backtest import TRADE_LAG
+from ..research.data import BENCHMARK, Dataset, to_returns
+from ..research.strategies import MONTH, SECTORS, fill_prices
+
+YEAR = 12 * MONTH
+WARMUP = YEAR  # a year of prices before the first date with features
+FEATURES = {
+    # Price
+    "mom_12_1": "Return over the past 12 months, skipping the latest month",
+    "mom_6_1": "Return over the past 6 months, skipping the latest month",
+    "rev_1m": "Return over the latest month (short-term reversal)",
+    "high_52w": "Price relative to its 52-week high",
+    "vol_3m": "Volatility of daily returns over 3 months, annualised",
+    "beta_1y": "Beta to SPY over a year of daily returns",
+    "max_1m": "Largest one-day return in the latest month",
+    # Size and trading
+    "log_mcap": "Log of market capitalisation",
+    "log_adv": "Log of average daily dollar volume over 3 months",
+    "turnover": "Average daily dollar volume / market capitalisation",
+    # Value
+    "earnings_yield": "EBIT / enterprise value",
+    "book_to_market": "Book equity / market capitalisation",
+    "sales_to_price": "Revenue / market capitalisation",
+    "fcf_yield": "Free cash flow / market capitalisation",
+    "net_earnings_yield": "Net income / market capitalisation",
+    # Quality
+    "gross_profitability": "Gross profit / total assets",
+    "roe": "Net income / book equity",
+    "accruals": "(Net income - operating cash flow) / total assets",
+    "leverage": "Debt / total assets",
+    # Growth
+    "revenue_growth": "Revenue growth over the year",
+    "asset_growth": "Total asset growth over the year",
+}
+INFO = ("name", "sector", "price", "marketcap")  # carried alongside, not learned from
+
+
+@dataclass(frozen=True)
+class Universe:
+    """Which stocks are ranked: the stock-factors strategy's default universe."""
+
+    min_price: float = 5.0  # USD
+    min_mcap: float = 300.0  # USD millions
+    min_adv: float = 2.0  # USD millions a day
+    exclude_sectors: tuple[str, ...] = ("Financial Services", "Real Estate")
+
+    def as_dict(self) -> dict:
+        return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
+
+
+def _ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
+    return (numerator / denominator).where(denominator > 0)
+
+
+def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame:
+    """One row per eligible stock per date: date, ticker, INFO columns and FEATURES."""
+    prices = fill_prices(data.stock_prices())
+    returns = prices.pct_change(fill_method=None)
+    market = data.fund_prices([BENCHMARK])[BENCHMARK].pct_change(fill_method=None)
+    snapshot = data.stock_snapshot([d for d in dates if data.calendar.get_loc(d) >= WARMUP])
+    frames = []
+    for date, s in snapshot.groupby("date"):
+        i = data.calendar.get_loc(date)
+        s = s.set_index("ticker")
+        s = s[
+            (s["price"] >= universe.min_price)
+            & (s["marketcap"] >= universe.min_mcap)
+            & (s["adv"] >= universe.min_adv * 1e6)
+            & (s["adv_days"] >= 50)
+            & s["sector"].notna()
+            & ~s["sector"].isin(universe.exclude_sectors)
+        ]
+        tickers = s.index
+        year = prices.iloc[i - YEAR + 1 : i + 1].reindex(columns=tickers)
+        now, month_ago = year.iloc[-1], year.iloc[-1 - MONTH]
+        daily = returns.iloc[i - YEAR + 1 : i + 1].reindex(columns=tickers)
+        spy = market.iloc[i - YEAR + 1 : i + 1]
+        recent = daily.iloc[-3 * MONTH :]
+
+        f = pd.DataFrame(index=tickers)
+        f["mom_12_1"] = month_ago / prices.iloc[i - YEAR].reindex(tickers) - 1
+        f["mom_6_1"] = month_ago / year.iloc[-1 - 6 * MONTH] - 1
+        f["rev_1m"] = now / month_ago - 1
+        f["high_52w"] = now / year.max() - 1
+        f["vol_3m"] = (recent.std() * math.sqrt(252)).where(recent.count() >= 50)
+        moved = daily.sub(daily.mean()).mul(spy - spy.mean(), axis=0)
+        f["beta_1y"] = (moved.sum() / (daily.count() - 1) / spy.var()).where(daily.count() >= 200)
+        f["max_1m"] = daily.iloc[-MONTH:].max()
+
+        mcap = s["marketcap"] * 1e6
+        ev = mcap + s["debt"].fillna(0) - s["cashneq"].fillna(0)
+        f["log_mcap"] = np.log(mcap)
+        f["log_adv"] = np.log(s["adv"])
+        f["turnover"] = s["adv"] / mcap
+        f["earnings_yield"] = _ratio(s["ebit"], ev)
+        f["book_to_market"] = s["equity"] / mcap
+        f["sales_to_price"] = s["revenue"] / mcap
+        f["fcf_yield"] = s["fcf"] / mcap
+        f["net_earnings_yield"] = s["netinc"] / mcap
+        f["gross_profitability"] = _ratio(s["gp"], s["assets"])
+        f["roe"] = _ratio(s["netinc"], s["equity"])
+        f["accruals"] = _ratio(s["netinc"] - s["ncfo"], s["assets"])
+        f["leverage"] = _ratio(s["debt"], s["assets"])
+        f["revenue_growth"] = _ratio(s["revenue"], s["revenue_prior"]) - 1
+        f["asset_growth"] = _ratio(s["assets"], s["assets_prior"]) - 1
+
+        f = f[f["mom_12_1"].notna()]  # a year of history, as stock-factors requires
+        frames.append(pd.concat([s.loc[f.index, list(INFO)], f], axis=1)
+                      .assign(date=date).rename_axis("ticker").reset_index())
+    if not frames:
+        return pd.DataFrame(columns=["date", "ticker", *INFO, *FEATURES])
+    out = pd.concat(frames, ignore_index=True)[["date", "ticker", *INFO, *FEATURES]]
+    out[list(FEATURES)] = out[list(FEATURES)].astype(float).replace([np.inf, -np.inf], np.nan)
+    return out
+
+
+def matrix(frame: pd.DataFrame, sector: bool = False) -> pd.DataFrame:
+    """Model inputs: each feature as its percentile rank among that date's stocks,
+    centred on zero, so a model learns from relative standing rather than levels
+    that drift over time. Missing stays missing. With `sector`, also the sector
+    as a category."""
+    x = frame.groupby("date")[list(FEATURES)].rank(pct=True) - 0.5
+    if sector:
+        x["sector"] = pd.Categorical(frame["sector"], categories=SECTORS)
+    return x
+
+
+def target(frame: pd.DataFrame) -> pd.Series:
+    """What the models predict: the forward return's percentile rank that month, centred."""
+    return frame.groupby("date")["forward_return"].rank(pct=True) - 0.5
+
+
+def forward_returns(data: Dataset, dates) -> tuple[pd.DataFrame, dict]:
+    """Each stock's return over the holding period that follows each signal date.
+
+    Returns a long frame (date, ticker, forward_return) and, for each date, the
+    day the label is complete: a model may only learn from it on or after that day.
+    The last date has no next one, so no label.
+    """
+    calendar = data.calendar
+    growth = (1 + to_returns(data.stock_prices())).cumprod()
+    dates = sorted(pd.Timestamp(d) for d in dates)
+    frames, known_on = [], {}
+    for date, following in zip(dates, dates[1:]):
+        start = calendar.get_loc(date) + TRADE_LAG
+        end = calendar.get_loc(following) + TRADE_LAG
+        if end >= len(calendar):
+            continue
+        r = growth.iloc[end] / growth.iloc[start] - 1
+        frames.append(pd.DataFrame({"date": date, "ticker": r.index, "forward_return": r.values}))
+        known_on[date] = calendar[end]
+    if not frames:
+        return pd.DataFrame(columns=["date", "ticker", "forward_return"]), known_on
+    return pd.concat(frames, ignore_index=True), known_on

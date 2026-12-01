@@ -154,6 +154,49 @@ daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
+## Machine learning
+
+A third strategy, **`ml-stocks`**, holds the top 20 stocks as ranked by a model
+trained to predict each stock's return over the next month. It uses stock-factors'
+default universe and the same keep-rank rule, and works everywhere the other
+strategies do: Screener, Backtest, trade lists and Ask.
+
+- **Inputs:** 21 factors per stock and month, from data public at that close:
+  momentum (12-1, 6-1), last month's return, distance from the 52-week high,
+  volatility, beta, largest daily move, size, dollar volume, turnover, five value
+  ratios, four quality ratios, and revenue and asset growth. The models see each
+  factor as its percentile among that month's stocks.
+- **Models:** gradient-boosted trees (XGBoost, `model=xgb`, the default) and a
+  ridge regression (`model=ridge`), the baseline the trees have to beat. Their
+  settings are fixed and conservative; with a few years of months, tuning would
+  mostly fit noise.
+- **Walk-forward:** each month is predicted by a model trained from scratch on
+  the months whose returns were complete by that day, after at least 24 of them.
+  The month just before is always left out, since its return finishes the day
+  after the signal. Backtests replay these predictions, so they start once two
+  years of history were available. A final model trained on every complete month
+  scores later dates, such as the screener's latest close. Tests check that
+  rewriting the future changes no earlier prediction.
+
+Train on friday's GPU and install the models on haruhi, from PowerShell on the
+dev machine, about once a month once a new month's returns are in:
+
+```
+python scripts/deploy.py haruhi friday    # the same code on both
+python scripts/ml.py train                # friday mirrors, trains; models go to haruhi
+```
+
+`cg ml train` trains wherever it's run (it takes about a minute, and the GPU is
+no faster than a CPU at this size), and `cg ml status` shows how each model
+ranked out of sample next to the stock-factors score: the mean IC (rank
+correlation with next month's return), how often it was positive, and the best
+fifth's return less the worst fifth's. Models live in `data/ml/`.
+
+With the 5-year tier there are about two years of out-of-sample months, from a
+single market period. That's enough to show the pipeline works, but not to trust
+a model that beats the stock-factors score. Read the results as plumbing until
+the full-history upgrade, which needs only `cg backfill` and a retrain.
+
 ## Portfolio
 
 The web UI's **Portfolio** tab, per account:
@@ -272,6 +315,7 @@ updated in place whenever its instructions or tools change in
 | `cg screen NAME` | Rank the universe on the latest close |
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
 | `cg runs` | List saved backtests |
+| `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |
