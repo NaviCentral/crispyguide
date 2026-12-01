@@ -244,6 +244,37 @@ large ones over the period, and costs took 1.6% a year.
 - **Your stocks**: the Portfolio tab shows insider buyers and sellers over six
   months for each holding and watchlist stock.
 
+## Company filings (pilot)
+
+Published research ("Lazy Prices") finds that companies whose annual reports
+change a lot from one year to the next go on to underperform. The pilot tests
+that on the 823 companies that have been in the S&P 500 at some time since 2010,
+delisted ones included: about 12,000 annual reports.
+
+```
+cg filings status     # what is held and measured
+cg filings fetch      # download the reports not yet held (resumes; needs CG_SEC_CONTACT)
+cg filings measure    # compare each report with the same company's previous one
+cg filings study      # did the companies that changed most do worse?
+```
+
+- **Fetching.** Reports come from the SEC's EDGAR service, which is free and needs
+  no key but asks every automated client to say who it is. Set `CG_SEC_CONTACT`
+  in `.env` to a name and an email address; it is sent to the SEC with each
+  request and nowhere else. The client makes 5 requests a second, half the SEC's
+  limit. Companies are found by the SEC number in Sharadar's `tickers` table.
+- **Storage.** Raw reports (compressed) and their parsed sections live on the NAS
+  under `filings/`; the small table of measurements is copied to
+  `data/filings/changes.parquet`, so everything downstream works without the NAS.
+- **Measuring.** For the whole report and for its risk-factors (Item 1A) and
+  management-discussion (Item 7) sections: cosine similarity of word counts and
+  the share of distinct words in common, each against the previous year's report.
+  1 is identical; a rewritten section scores lower.
+- **Testing.** Each month end, companies are placed by their latest report, if it
+  was filed before that day and within the past year, and split into fifths by
+  similarity. The study reports each fifth's next-month return against the
+  average, and the gap between the most and least changed.
+
 ## Portfolio construction
 
 A strategy's picks become a portfolio through settings every strategy carries.
@@ -531,6 +562,7 @@ updated in place whenever its instructions or tools change in
 | `cg sweep run` / `list` / `show` | Run a strategy under many settings; is it robust, and more than luck? |
 | `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
+| `cg filings status` / `fetch` / `measure` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |

@@ -32,6 +32,9 @@ class Settings:
     notebook_dir: Path
     tables: tuple[str, ...]
     nas_dir: Path = Path.home() / "nas"
+    filings_dir: Path | None = None  # default: filings/ on the NAS
+    # Who we tell the SEC we are when fetching filings: a name and an email address.
+    sec_contact: str | None = None
 
     def nas(self) -> Path | None:
         """The NAS share, for bulk data too big for this machine's own disk (text
@@ -67,6 +70,9 @@ def load() -> Settings:
         notebook_dir=Path(os.environ.get("CG_NOTEBOOK_DIR", "./notebooks")).expanduser().resolve(),
         tables=tuple(t.strip() for t in tables.split(",") if t.strip()) or DEFAULT_TABLES,
         nas_dir=Path(os.environ.get("CG_NAS_DIR") or "~/nas").expanduser(),
+        filings_dir=(Path(os.environ["CG_FILINGS_DIR"]).expanduser()
+                     if os.environ.get("CG_FILINGS_DIR") else None),
+        sec_contact=os.environ.get("CG_SEC_CONTACT", "").strip() or None,
     )
 
 

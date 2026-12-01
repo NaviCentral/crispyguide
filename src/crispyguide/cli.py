@@ -486,6 +486,71 @@ def cmd_sweep(settings, args) -> int:
     return 0
 
 
+@_research_command
+def cmd_filings(settings, args) -> int:
+    from .filings import changes as measures
+    from .filings import corpus, edgar, study
+    from .research.data import Dataset
+
+    root = corpus.folder(settings)
+    if args.action == "status":
+        held = corpus.index(root)
+        print(f"filings folder: {root}")
+        print(f"reports held: {len(held):,} from {held['cik'].nunique():,} companies, "
+              f"{held['bytes'].sum() / 1e9:.2f} GB compressed"
+              + (f", filed {held['filed'].min()} to {held['filed'].max()}" if len(held) else ""))
+        try:
+            table = corpus.changes(settings.data_dir)
+            print(f"measured: {len(table):,} reports, {int(table['risk_cosine'].notna().sum()):,} "
+                  "with a previous year's risk section to compare")
+        except ValueError as exc:
+            print(f"measured: {exc}")
+        print("SEC contact (CG_SEC_CONTACT): " + ("set" if settings.sec_contact else "not set"))
+        return 0
+    data = Dataset(settings.lake)
+    if args.action == "fetch":
+        universe = corpus.pilot_universe(data)
+        try:
+            client = edgar.Edgar(settings.sec_contact or "")
+        except edgar.EdgarError as exc:
+            raise ValueError(str(exc)) from None
+        print(f"{len(universe):,} companies in the S&P 500 at some time since "
+              f"{corpus.PILOT_SINCE[:4]}; annual reports since {corpus.REPORTS_SINCE[:4]}; "
+              f"into {root}")
+
+        def progress(n, total, reports, size):
+            print(f"  {n:,} of {total:,} companies, {reports:,} reports held, "
+                  f"{size / 1e9:.2f} GB new", flush=True)
+
+        try:
+            done = corpus.fetch(root, universe, client, limit=args.limit, progress=progress)
+        except edgar.EdgarError as exc:
+            raise ValueError(str(exc)) from None
+        print(f"{done['reports']:,} reports held after {client.requests:,} requests; "
+              f"{len(done['failed'])} problems")
+        for line in done["failed"][:10]:
+            print("  " + line[:200])
+        return 0
+    if args.action == "measure":
+        def progress(n, total):
+            print(f"  {n:,} of {total:,} companies", flush=True)
+
+        table = corpus.measure(root, settings.data_dir, args.workers, progress)
+        errors = int(table["error"].notna().sum())
+        print(f"{len(table):,} reports measured, {int(table['risk_cosine'].notna().sum()):,} "
+              f"with a previous year's risk section; {errors} couldn't be read")
+        print(table[list(measures.MEASURES)].describe().loc[["count", "mean", "25%", "50%", "75%"]]
+              .to_string(float_format=lambda x: f"{x:.3f}"))
+        return 0
+    table = corpus.changes(settings.data_dir)
+    for measure in args.measure or ["risk_cosine", "sim_cosine", "mdna_cosine", "risk_jaccard"]:
+        result = study.study(data, table, measure)
+        print(f"\n{measure}: fifths of companies by how similar the report was to the year "
+              f"before, {result.attrs['from']:%Y-%m} to {result.attrs['to']:%Y-%m}")
+        print(result.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
+    return 0
+
+
 def _print_ml_report(report: dict) -> None:
     print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
           f"({report['device']}), data through {report['data_through']}: "
@@ -711,6 +776,20 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("id")
     a.add_argument("--rows", type=int, default=15)
     p.set_defaults(fn=cmd_sweep)
+
+    p = sub.add_parser("filings", help="annual reports from the SEC: fetch them, measure "
+                                       "how their wording changes, and test the signal")
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("status", help="what is held and measured")
+    a = actions.add_parser("fetch", help="download the pilot's reports not yet held "
+                                         "(needs CG_SEC_CONTACT)")
+    a.add_argument("--limit", type=int, metavar="N", help="only the first N companies")
+    a = actions.add_parser("measure", help="compare each report with the year before")
+    a.add_argument("--workers", type=int)
+    a = actions.add_parser("study", help="did the companies that changed most do worse?")
+    a.add_argument("--measure", action="append", metavar="NAME",
+                   help="which measure (repeatable; default: the main four)")
+    p.set_defaults(fn=cmd_filings)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
                                      "recorded at the time, and how they've done")

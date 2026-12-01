@@ -20,7 +20,9 @@ PRIMARY_KEYS = {
     "tickers": ["table", "ticker"],
     "actions": ["date", "action", "ticker"],
     "insiders": ["ticker", "date", "formtype", "ownername", "rownum"],
+    "sp500": ["date", "action", "ticker"],
 }
+SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
 NEWLY_LISTED = ("S28", 250)  # a stock whose first price is on this day
 SPLIT = ("S01", DATES[350], 2.0)  # S01 splits 2-for-1
@@ -98,6 +100,8 @@ def synthetic_tables(fund_drift=0.0004):
                         "exchange": "NYSE", "category": "Domestic Common Stock",
                         "sector": SECTORS[k % 4], "industry": "Things",
                         "isdelisted": "Y" if ticker == "S39" else "N",
+                        "secfilings": "https://www.sec.gov/cgi-bin/browse-edgar?"
+                                      f"action=getcompany&CIK={1000 + k:010d}",
                         # Long listed, except S28, which listed on day 250.
                         "firstpricedate": DATES[NEWLY_LISTED[1]] if ticker == NEWLY_LISTED[0]
                         else pd.Timestamp("2015-01-02")})
@@ -120,6 +124,9 @@ def synthetic_tables(fund_drift=0.0004):
         "tickers": pd.DataFrame(tickers),
         "actions": actions,
         "insiders": insider_filings(closes_of),
+        "sp500": pd.DataFrame(
+            [{"date": DATES[100], "action": "historical", "ticker": t} for t in SP500]
+            + [{"date": DATES[-1], "action": "current", "ticker": t} for t in SP500[:-1]]),
     }
 
 
