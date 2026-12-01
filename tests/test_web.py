@@ -269,3 +269,24 @@ def test_password_gate(start):
     assert any("Wrong password" in e.value for e in at.error) and not at.tabs
     by_label(at.text_input, "Password").input("correct horse").run()
     assert not at.exception and len(at.tabs) >= 6
+
+
+def test_holdings_the_model_ranks_worst_are_flagged(start):
+    pytest.importorskip("xgboost")
+    from crispyguide.ml import predict, train
+
+    run, data_dir = start
+    data = build_lake(data_dir / "lake")
+    train.train(data, data_dir, min_train_months=3, log=lambda m: None)
+    date = data.calendar[-1]
+    scores = predict.ranked(data, "xgb", [date])[date]["score"]
+    worst, best = scores.idxmin(), scores.idxmax()
+    account = db.create_account(data_dir, "Webull")
+    db.save_snapshot(data_dir, account, date, pd.DataFrame(
+        {"symbol": [worst, best, "SPY"], "quantity": [10, 10, 5]}))
+    at = run()
+    assert not at.exception
+    flagged = [w.value for w in at.warning if "worst fifth" in w.value]
+    assert flagged and worst in flagged[0] and best not in flagged[0] and "SPY" not in flagged[0]
+    holdings = next(t.value for t in at.dataframe if "model_score" in t.value.columns)
+    assert holdings.loc[worst, "model_score"] <= 0.2 and pd.isna(holdings.loc["SPY", "model_score"])

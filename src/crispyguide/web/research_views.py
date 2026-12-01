@@ -30,10 +30,13 @@ LABELS = {
     "value_rank": "Value pctile",
     "quality_rank": "Quality pctile",
     "score": "Score",
+    "model_score": "Model pctile",
+    "part": "Part",
     "beats_cash": "Beats T-bills",
 }
 PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability"}
-DECIMAL = {"book_to_market", "momentum_rank", "value_rank", "quality_rank", "score"}
+DECIMAL = {"book_to_market", "momentum_rank", "value_rank", "quality_rank", "score",
+           "model_score"}
 
 
 def _column_config(columns, strategy_name: str) -> dict:
@@ -133,8 +136,9 @@ def screener_tab(strategy, data: Dataset) -> None:
         st.error(str(exc))
         return
     st.subheader(f"{strategy.title}, as of the close on {date:%Y-%m-%d}")
-    if hasattr(strategy, "status"):
-        st.caption(strategy.status(data))
+    note = strategy.status(data) if hasattr(strategy, "status") else None
+    if note:
+        st.caption(note)
     st.caption(
         f"{len(table):,} eligible. Backtests assume you trade at the next day's close."
     )
@@ -307,6 +311,10 @@ VARIANT_COLUMNS = {
     "Max drawdown": st.column_config.NumberColumn("Max drawdown", format="percent"),
     "Beta to SPY": st.column_config.NumberColumn("Beta", format="%.2f"),
     "Turnover per year": st.column_config.NumberColumn("Turnover a year", format="percent"),
+    "Trades per rebalance": st.column_config.NumberColumn(
+        "Trades a rebalance", format="%.1f",
+        help="Orders to place each time: entries, exits, and resizes of over a quarter of "
+             "a position."),
     "alpha": st.column_config.NumberColumn(
         "Alpha a year", format="percent", help="Return left after allowing for its beta."),
     "alpha_t": st.column_config.NumberColumn("Alpha t", format="%.2f"),
@@ -325,9 +333,15 @@ def _load_sweep(data_dir: str, sweep_id: str):
     return sweep.load(Path(data_dir), sweep_id)  # a sweep never changes once saved
 
 
-@st.cache_data(max_entries=10)
-def _grid_size(strategy_name: str) -> int:
-    return len(sweep.expand(strategy_name, sweep.DEFAULT_GRIDS[strategy_name])[0])
+@st.cache_data(max_entries=20)
+def _grid_size(strategy_name: str, preset: str) -> int:
+    return len(sweep.expand(strategy_name, sweep.grid_for(strategy_name, preset))[0])
+
+
+PRESETS = {
+    "standard": "what it picks (the standard grid)",
+    "construction": "how picks become a portfolio (veto, limits, sizing, volatility target)",
+}
 
 
 def _sweeps(strategy, settings) -> None:
@@ -343,14 +357,18 @@ def _sweeps(strategy, settings) -> None:
     for r in under_way:
         st.info(f"A sweep of {r['strategy']} is {r['stage']}: {r['done']:,} of "
                 f"{r['total']:,} variants.")
-    c1, c2 = st.columns([3, 1], vertical_alignment="center")
-    if strategy is not None and strategy.name in sweep.DEFAULT_GRIDS:
+    c0, c1, c2 = st.columns([3, 3, 1], vertical_alignment="bottom")
+    available = [] if strategy is None else [
+        p for p in PRESETS if sweep.grid_for(strategy.name, p)]
+    if available:
+        preset = c0.selectbox("Vary", available, format_func=PRESETS.get, key="sweep.preset")
         busy = any(r["strategy"] == strategy.name for r in under_way)
-        if c1.button(f"Run the standard sweep for {strategy.title} "
-                     f"({_grid_size(strategy.name):,} variants)", disabled=busy,
-                     help="Runs on the server in the background: a minute or two. "
+        if c1.button(f"Run the {preset} sweep for {strategy.title} "
+                     f"({_grid_size(strategy.name, preset):,} variants)", disabled=busy,
+                     width="stretch",
+                     help="Runs on the server in the background: a few minutes at most. "
                           "Press Refresh to see it finish."):
-            sweep.launch(data_dir, strategy.name)
+            sweep.launch(data_dir, strategy.name, preset)
             st.session_state["sweep.flash"] = ("Sweep started on the server. Press Refresh "
                                                "in a minute.")
             st.rerun()
@@ -422,7 +440,9 @@ def _sweeps(strategy, settings) -> None:
 
     st.markdown("**Every variant**")
     order = [*meta["grid"], "CAGR", "Sharpe ratio", "Max drawdown", "Beta to SPY",
-             "Turnover per year", "alpha", "alpha_t", "p_alone", "adjusted_p", "is_default"]
+             "Turnover per year", "Trades per rebalance", "alpha", "alpha_t", "p_alone",
+             "adjusted_p", "is_default"]
+    order = [c for c in order if c in table.columns]
     st.dataframe(table.sort_values("alpha_t", ascending=False)[order], hide_index=True,
                  column_config=VARIANT_COLUMNS)
     st.caption(f"Sweep {meta['id']} · code {meta['code']} · {meta['seconds']:.0f} s on "

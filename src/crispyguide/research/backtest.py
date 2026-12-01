@@ -19,11 +19,12 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from . import significance
+from . import construction, significance
 from .data import BENCHMARK, RISK_FREE, Dataset, rebalance_dates, to_returns
 from .strategies import params_dict
 
 TRADE_LAG = 1
+RESIZE_SHARE = 0.25  # a resize counts as a trade when it moves over a quarter of the position
 TRADING_DAYS = 252
 QUANTILES = 5
 PERCENT_METRICS = {
@@ -66,9 +67,12 @@ def simulate(
     schedule: list[tuple[pd.Timestamp, pd.Series]],
     cost_bps: float,
     stop: pd.Timestamp,
+    extra: pd.DataFrame | None = None,
 ) -> tuple[pd.Series, pd.DataFrame]:
     """Daily returns for a schedule of (trade date, target weights), from the
     first trade date to `stop`. Weights summing below 1 leave cash earning nothing.
+    `extra` supplies returns for holdings outside `returns`' columns (T-bills or
+    funds held by a stock strategy), so the big panel never has to be widened.
     """
     calendar = returns.index
     daily = pd.Series(0.0, index=calendar)
@@ -77,9 +81,10 @@ def simulate(
     for k, (trade_date, target) in enumerate(schedule):
         end = schedule[k + 1][0] if k + 1 < len(schedule) else stop
         tickers = held.index.union(target.index)
-        traded = (
-            target.reindex(tickers, fill_value=0.0) - held.reindex(tickers, fill_value=0.0)
-        ).abs().sum()
+        before = held.reindex(tickers, fill_value=0.0)
+        after = target.reindex(tickers, fill_value=0.0)
+        change = (after - before).abs()
+        traded = change.sum()
         cost = traded * cost_bps / 1e4
         # The day's return so far belongs to the old holdings; costs come off at the close.
         daily[trade_date] = (1 + daily[trade_date]) * (1 - cost) - 1
@@ -89,10 +94,18 @@ def simulate(
                 "positions": int((target > 0).sum()),
                 "turnover": traded / 2,
                 "cost": cost,
+                # Orders a person would place: entries, exits, and resizes big enough
+                # to bother with.
+                "trades": int(((change > 1e-9)
+                               & (change > RESIZE_SHARE * np.maximum(before, after))).sum()),
             }
         )
         period = returns.loc[(calendar > trade_date) & (calendar <= end)]
         period = period.reindex(columns=target.index, fill_value=0.0)
+        if extra is not None:
+            for symbol in target.index:
+                if symbol in extra.columns and symbol not in returns.columns:
+                    period[symbol] = extra[symbol].reindex(period.index).fillna(0.0).to_numpy()
         if period.empty:
             held = target
             continue
@@ -133,6 +146,8 @@ def summarize(daily: pd.DataFrame, rebalances: pd.DataFrame) -> pd.DataFrame:
     )
     strategy["Costs per year"] = rebalances["cost"].sum() / years if years > 0 else math.nan
     strategy["Average positions"] = rebalances["positions"].mean()
+    if "trades" in rebalances and len(rebalances) > 1:
+        strategy["Trades per rebalance"] = rebalances["trades"].iloc[1:].mean()
     return pd.DataFrame({"strategy": strategy, "benchmark": benchmark})
 
 
@@ -216,13 +231,18 @@ def run(strategy, data: Dataset, start=None, end=None, analyse: bool = True) -> 
     signals, stop = signal_dates(strategy, data, start, end)
 
     tables = strategy.rank(data, signals)
+    returns = (strategy.returns(data) if hasattr(strategy, "returns")
+               else to_returns(strategy.prices(data)))
+    extra = (to_returns(data.fund_prices(strategy.extra_symbols()))
+             if hasattr(strategy, "extra_symbols") else None)
     rebalances: list[Rebalance] = []
     previous = pd.Index([])
     for date in signals:
         table = tables.get(date)
         if table is None or table.empty:
             continue
-        weights = strategy.select(table, previous)
+        weights = construction.target_weights(strategy, data, date, table, previous, returns,
+                                              extra)
         if weights.empty:
             continue
         trade_date = calendar[calendar.get_loc(date) + TRADE_LAG]
@@ -231,10 +251,9 @@ def run(strategy, data: Dataset, start=None, end=None, analyse: bool = True) -> 
     if not rebalances:
         raise ValueError("the strategy found nothing to hold in this period")
 
-    returns = (strategy.returns(data) if hasattr(strategy, "returns")
-               else to_returns(strategy.prices(data)))
     port, trades = simulate(
-        returns, [(r.trade_date, r.weights) for r in rebalances], strategy.params.cost_bps, stop
+        returns, [(r.trade_date, r.weights) for r in rebalances], strategy.params.cost_bps, stop,
+        extra,
     )
     funds = to_returns(data.fund_prices([BENCHMARK, RISK_FREE]))
     daily = pd.DataFrame(
@@ -293,4 +312,4 @@ def screen(strategy, data: Dataset) -> tuple[pd.Timestamp, pd.DataFrame, pd.Seri
     table = strategy.rank(data, [date]).get(date)
     if table is None or table.empty:
         raise ValueError(f"nothing eligible on {date.date()}")
-    return date, table, strategy.select(table, pd.Index([]))
+    return date, table, construction.target_weights(strategy, data, date, table, pd.Index([]))

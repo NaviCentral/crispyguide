@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from ..research import construction
 from ..research.data import STALE_PRICE_DAYS, Dataset
 from ..research.strategies import params_dict
 from . import db
@@ -47,9 +48,12 @@ def trade_list(strategy, data: Dataset, holdings: Holdings, cash: float,
 
     held = holdings.table.set_index("symbol")
     universe = set(strategy.prices(data).columns)
+    if hasattr(strategy, "extra_symbols"):  # T-bills and, for a blend, its funds
+        universe |= set(strategy.extra_symbols())
     managed = held[held.index.isin(universe)]
     unmanaged = held[~held.index.isin(universe)].reset_index()
-    weights = strategy.select(table, managed.index[managed["quantity"] > 0])
+    weights = construction.target_weights(strategy, data, date, table,
+                                          managed.index[managed["quantity"] > 0])
 
     capital = float(managed["value"].fillna(0).sum()) + cash
     if capital <= 0:

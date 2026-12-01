@@ -69,6 +69,46 @@ DEFAULT_GRIDS = {
 }
 
 
+# How each strategy's picks are turned into a portfolio: the veto, sector limits,
+# sizing by risk and a volatility target, around a couple of portfolio sizes.
+CONSTRUCTION_GRIDS = {
+    "stock-factors": {
+        "top_n": ["20", "30"],
+        "avoid_model": ["none", "xgb"],
+        "max_sector": ["1", "0.3"],
+        "weighting": ["equal", "inverse_vol"],
+        "vol_target": ["0", "0.15", "0.2"],
+    },
+    "etf-rotation": {
+        "top_n": ["3", "5"],
+        "lookback_months": ["6", "3,6,12"],
+        "weighting": ["equal", "inverse_vol"],
+        "max_weight": ["1", "0.25"],
+        "vol_target": ["0", "0.08", "0.1", "0.12"],
+    },
+    "ml-stocks": {
+        "top_n": ["20", "50"],
+        "max_sector": ["1", "0.3"],
+        "weighting": ["equal", "inverse_vol"],
+        "vol_target": ["0", "0.15", "0.2"],
+    },
+    "blend": {
+        "core": ["etf-rotation-5", "etf-rotation"],
+        "sleeve": ["stock-factors-veto", "stock-factors", "ml-stocks"],
+        "sleeve_weight": ["0.2", "0.3", "0.5"],
+        "weighting": ["equal", "inverse_vol"],
+        "vol_target": ["0", "0.1", "0.12"],
+    },
+}
+GRIDS = {"standard": DEFAULT_GRIDS, "construction": CONSTRUCTION_GRIDS}
+
+
+def grid_for(strategy: str, preset: str = "standard") -> dict[str, list[str]] | None:
+    if preset not in GRIDS:
+        raise ValueError(f"unknown preset {preset!r}; known: {', '.join(GRIDS)}")
+    return GRIDS[preset].get(strategy)
+
+
 def sweeps_dir(data_dir: Path) -> Path:
     return data_dir / "sweeps"
 
@@ -121,11 +161,11 @@ def expand(strategy: str, grid: dict[str, list[str]]) -> tuple[list[dict], int]:
     return variants, invalid
 
 
-def default_workers(strategy: str) -> int:
+def default_workers(uses_model: bool) -> int:
     cores = os.cpu_count() or 2
-    # Model-ranked variants can each need fresh features for months since training,
-    # which is heavy; there are only a few of them anyway.
-    return max(1, min(cores - 2, 4 if strategy == "ml-stocks" else 12))
+    # A variant that uses a model may need fresh features for months since it was
+    # trained, a heavy query in every worker; so fewer of them.
+    return max(1, min(cores - 2, 4 if uses_model else 12))
 
 
 # ---------------------------------------------------------------- workers
@@ -151,6 +191,7 @@ def _run_variant(job):
         "first": daily.index[0], "returns": daily.to_numpy(dtype=np.float32),
         "turnover": float(stats["Turnover per year"]), "costs": float(stats["Costs per year"]),
         "positions": float(stats["Average positions"]), "rebalances": len(result.rebalances),
+        "trades": float(stats.get("Trades per rebalance", float("nan"))),
     }, None
 
 
@@ -158,12 +199,13 @@ def _run_variant(job):
 
 
 def run(lake: Path, data_dir: Path, strategy: str, grid: dict[str, list[str]] | None = None,
-        start=None, end=None, workers: int | None = None, progress=None) -> str:
-    """Run every variant in the grid (the strategy's standard grid by default) over
+        start=None, end=None, workers: int | None = None, progress=None,
+        preset: str = "standard") -> str:
+    """Run every variant in the grid (by default the strategy's grid for `preset`) over
     one common period, analyse them, save, and return the sweep's id."""
-    grid = grid or DEFAULT_GRIDS.get(strategy)
+    grid = grid or grid_for(strategy, preset)
     if not grid:
-        raise ValueError(f"no standard grid for {strategy!r}; give one with --grid")
+        raise ValueError(f"no {preset} grid for {strategy!r}; give one with --grid")
     variants, invalid = expand(strategy, grid)
     if not variants:
         raise ValueError("no valid combination in that grid")
@@ -173,10 +215,14 @@ def run(lake: Path, data_dir: Path, strategy: str, grid: dict[str, list[str]] | 
     data = Dataset(lake)
     calendar = data.calendar
     made = [strategies.from_params(strategy, v) for v in variants]
-    # One start for all, so they are compared over the same years: the latest any needs.
+    # One start for all, so they are compared over the same years: the latest any
+    # needs, whether for its warm-up or for a model's first prediction.
     earliest = calendar[min(max(m.warmup for m in made), len(calendar) - 1)]
+    floors = [m.available_from(data) for m in made if hasattr(m, "available_from")]
+    earliest = max([earliest, *[f for f in floors if f is not None]])
     start = max(pd.Timestamp(start), earliest) if start else earliest
-    workers = max(1, workers or default_workers(strategy))
+    uses_model = any(getattr(m, "uses_model", False) for m in made)
+    workers = max(1, workers or default_workers(uses_model))
     workers = min(workers, len(variants))
 
     created = datetime.now(timezone.utc)
@@ -198,13 +244,12 @@ def run(lake: Path, data_dir: Path, strategy: str, grid: dict[str, list[str]] | 
 
     report(0, "preparing")
     shared = None
-    cls = strategies.STRATEGIES[strategy][0]
     try:
-        if workers > 1 and getattr(cls, "uses_stock_panels", False):
+        if workers > 1 and any(getattr(m, "uses_stock_panels", False) for m in made):
             shared = folder / "shared"
             dates = {}
-            if getattr(cls, "uses_snapshots", False):
-                for m in made:  # one snapshot per distinct list of signal dates
+            for m in made:  # one snapshot per distinct list of signal dates
+                if getattr(m, "uses_snapshots", False):
                     signals = backtest.signal_dates(m, data, start, end)[0]
                     dates[tuple(signals)] = list(signals)
             data.export_shared(shared, dates.values())
@@ -238,7 +283,7 @@ def run(lake: Path, data_dir: Path, strategy: str, grid: dict[str, list[str]] | 
             raise ValueError("every variant failed: " + next(iter(failed.values())))
         report(len(variants), "analysing")
         meta = _assemble(data, folder, strategy, grid, variants, got, failed, invalid, start,
-                         end, workers, time.monotonic() - began, created)
+                         end, workers, time.monotonic() - began, created, preset)
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -250,7 +295,7 @@ def run(lake: Path, data_dir: Path, strategy: str, grid: dict[str, list[str]] | 
 
 
 def _assemble(data, folder, strategy, grid, variants, got, failed, invalid, start, end,
-              workers, seconds, created) -> dict:
+              workers, seconds, created, preset="standard") -> dict:
     calendar = data.calendar
     stop = calendar[-1] if end is None else calendar[calendar <= pd.Timestamp(end)][-1]
     first = min(g["first"] for g in got.values())
@@ -284,6 +329,7 @@ def _assemble(data, folder, strategy, grid, variants, got, failed, invalid, star
             "CAGR": m["CAGR"], "Volatility": m["Volatility"], "Sharpe ratio": m["Sharpe ratio"],
             "Max drawdown": m["Max drawdown"], "Beta to SPY": m["Beta to SPY"],
             "Turnover per year": got[k]["turnover"], "Costs per year": got[k]["costs"],
+            "Trades per rebalance": got[k]["trades"],
             "is_default": variants[k] == default, "params": json.dumps(variants[k]),
         })
     table = pd.DataFrame(rows).set_index("id")
@@ -298,7 +344,7 @@ def _assemble(data, folder, strategy, grid, variants, got, failed, invalid, star
 
     spy = backtest.metrics(bench, risk_free, bench)
     meta = {
-        "id": folder.name, "strategy": strategy,
+        "id": folder.name, "strategy": strategy, "preset": preset,
         "title": strategies.STRATEGIES[strategy][0].title,
         "created_at": created.isoformat(timespec="seconds"),
         "start": str(index[0].date()), "end": str(index[-1].date()),
@@ -446,13 +492,14 @@ def load(data_dir: Path, sweep_id: str) -> tuple[dict, pd.DataFrame]:
     return meta, pd.read_parquet(folder / "variants.parquet").set_index("id")
 
 
-def launch(data_dir: Path, strategy: str) -> None:
-    """Start the strategy's standard sweep as a separate process (from the web app),
-    logging to <data dir>/sweeps/launch.log."""
+def launch(data_dir: Path, strategy: str, preset: str = "standard") -> None:
+    """Start one of the strategy's preset sweeps as a separate process (from the web
+    app), logging to <data dir>/sweeps/launch.log."""
     root = sweeps_dir(data_dir)
     root.mkdir(parents=True, exist_ok=True)
     log = open(root / "launch.log", "ab")
     detach = {"start_new_session": True} if os.name == "posix" else {
         "creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-    subprocess.Popen([sys.executable, "-m", "crispyguide.cli", "sweep", "run", strategy],
+    subprocess.Popen([sys.executable, "-m", "crispyguide.cli", "sweep", "run", strategy,
+                      "--preset", preset],
                      stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **detach)

@@ -30,7 +30,7 @@ from pathlib import Path
 import pandas as pd
 
 from ..portfolio.holdings import Adjuster
-from . import backtest, strategies
+from . import backtest, construction, strategies
 from .data import BENCHMARK, RISK_FREE, Dataset, as_dates, rebalance_dates, to_returns
 from .runs import code_version
 
@@ -247,7 +247,7 @@ def _record(data, data_dir, t, signal, trade_date, late) -> Outcome:
         adjuster = Adjuster(data.corporate_actions())
         held = picks(data_dir, t["id"], t["last_signal"])["ticker"]
         previous = pd.Index([adjuster.resolve(s, t["last_signal"])[0] for s in held])
-    weights = strategy.select(table, previous)
+    weights = construction.target_weights(strategy, data, signal, table, previous)
     if weights.empty:
         return Outcome(t["name"], "failed", f"nothing to hold on {_day(signal)}")
     model = strategy.cache_key(data) if hasattr(strategy, "cache_key") else None

@@ -43,7 +43,50 @@ HOLDINGS_COLUMNS = {
     "weight": _pct("Weight"),
     "unrealized": _money("Unrealised profit"),
     "unrealized_pct": _pct("Unrealised %"),
+    "model_score": st.column_config.NumberColumn(
+        "Model pctile", format="%.2f",
+        help="Where the XGBoost model ranks the stock among those it scores, at the latest "
+             "close: 1 is best, 0 worst. Blank for funds and for stocks outside its universe."),
 }
+FLAG_MODEL = "xgb"  # the model whose worst fifth is flagged
+FLAG_BELOW = 0.2
+
+
+@st.cache_data(max_entries=4, show_spinner="Scoring stocks with the model…")
+def _model_scores(_data: Dataset, key: str):
+    """Each scored stock's percentile in the model's ranking at the latest close, or
+    None when no model is trained."""
+    from crispyguide.ml import predict
+
+    try:
+        table = predict.ranked(_data, FLAG_MODEL, [_data.calendar[-1]]).get(_data.calendar[-1])
+    except ValueError:
+        return None
+    return None if table is None else table["score"]
+
+
+def _scores(data: Dataset):
+    from crispyguide.ml import predict
+
+    try:
+        trained = predict.meta(data, FLAG_MODEL)["trained_at"]
+    except ValueError:
+        return None
+    return _model_scores(data, json.dumps([data.version, trained]))
+
+
+def _flag(symbols, scores) -> list[str]:
+    """The symbols the model ranks in its worst fifth."""
+    if scores is None:
+        return []
+    ranked = scores.reindex(list(symbols))
+    return ranked.index[ranked <= FLAG_BELOW].tolist()
+
+
+FLAG_NOTE = (
+    "The model ranks {names} in its worst fifth of stocks, the group that did worst in its "
+    "walk-forward test. That's a reason to look again, not a sell signal."
+)
 
 
 # Everything below is recomputed only when the lake or the portfolio changes.
@@ -89,7 +132,7 @@ def portfolio_tab(settings, data: Dataset, strategy) -> None:
     tabs = st.tabs(["Holdings", "Performance and risk", "Trade list", "Journal", "Watchlists",
                     "Import"])
     with tabs[0]:
-        _holdings_view(current)
+        _holdings_view(current, _scores(data))
     with tabs[1]:
         _performance_and_risk(data, data_dir, account, current, key)
     with tabs[2]:
@@ -170,11 +213,13 @@ def _new_account_form(data_dir: Path, key: str) -> None:
 # ---------------------------------------------------------------- holdings
 
 
-def _holdings_view(current) -> None:
+def _holdings_view(current, scores=None) -> None:
     if _empty(current):
         st.info("No holdings recorded yet. Add a snapshot or import Webull orders under Import.")
         return
     table = current.table.set_index("symbol")
+    if scores is not None:
+        table["model_score"] = scores.reindex(table.index)
     unrealized = table["unrealized"].sum(min_count=1)
     tiles = st.columns(4)
     tiles[0].metric("Market value", f"${current.value:,.0f}",
@@ -193,6 +238,9 @@ def _holdings_view(current) -> None:
                    "or record a new snapshot if it was renamed or delisted.")
     columns = [c for c in HOLDINGS_COLUMNS if c in table.columns]
     st.dataframe(table[columns], column_config=HOLDINGS_COLUMNS)
+    flagged = _flag(table.index, scores)
+    if flagged:
+        st.warning(FLAG_NOTE.format(names=", ".join(flagged)))
 
 
 # ---------------------------------------------------------------- performance and risk
@@ -443,11 +491,18 @@ def _watchlists(data, data_dir) -> None:
         st.caption("This watchlist is empty.")
         return
     table = _watchlist_table(data, symbols)
+    scores = _scores(data)
+    if scores is not None:
+        table["model_score"] = scores.reindex(table.index)
     st.dataframe(table, column_config={
         "name": "Name", "sector": "Sector", "price": _money("Price"),
         "return_1m": _pct("1 month"), "return_3m": _pct("3 months"), "return_12m": _pct("12 months"),
+        "model_score": HOLDINGS_COLUMNS["model_score"],
     })
     st.caption("Returns include dividends.")
+    flagged = _flag(table.index, scores)
+    if flagged:
+        st.warning(FLAG_NOTE.format(names=", ".join(flagged)))
     unknown = table.index[table["price"].isna()].tolist()
     if unknown:
         st.caption(f"No prices for {', '.join(unknown)}.")

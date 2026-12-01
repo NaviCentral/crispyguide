@@ -14,6 +14,7 @@ can override them (`--set name=value`) and the web UI can build a form.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field, fields, replace
 
 import pandas as pd
@@ -39,6 +40,57 @@ SECTORS = (
 
 def param(default, help: str, **extra):
     return field(default=default, metadata={"help": help, **extra})
+
+
+# Construction settings every strategy carries (see construction.py).
+
+
+def weighting_param():
+    return param(
+        "equal",
+        "How positions are sized. equal: the same weight each. inverse_vol: in proportion to "
+        "1 / volatility over the past 3 months, so each carries similar risk.",
+        choices=("equal", "inverse_vol"),
+    )
+
+
+def max_weight_param():
+    return param(
+        1.0,
+        "Cap on any one position, as a share of the portfolio (1 = no cap). What a capped "
+        "position gives up goes to the others, or to T-bills once all are capped.",
+        step=0.05,
+    )
+
+
+def vol_target_param():
+    return param(
+        0.0,
+        "Target volatility for the whole portfolio, a year (0 = off; 0.15 is 15%). When the "
+        "holdings' volatility over the past 3 months is above it, every position is scaled "
+        "down and the rest held in T-bills. It never borrows to scale up.",
+        step=0.05,
+    )
+
+
+def max_sector_param():
+    return param(
+        1.0,
+        "Most of the portfolio's names that may come from one sector, as a share (1 = no "
+        "limit; 0.3 with 20 stocks allows 6). The next best-ranked stocks from other "
+        "sectors fill the places.",
+        step=0.1,
+    )
+
+
+def check_construction(params) -> None:
+    if not 0 < params.max_weight <= 1:
+        raise ValueError("max_weight must be above 0 and at most 1")
+    if not 0 < getattr(params, "max_sector", 1.0) <= 1:
+        raise ValueError("max_sector must be above 0 and at most 1")
+
+
+AVOID_FRACTION = 0.2  # a veto drops the model's worst-ranked fifth
 
 
 def _coerce(value: str, like):
@@ -111,7 +163,7 @@ def trailing_return(filled: pd.DataFrame, i: int, start_back: int, end_back: int
 
 @dataclass(frozen=True)
 class StockFactorParams:
-    top_n: int = param(20, "Number of stocks held, equally weighted.")
+    top_n: int = param(20, "Number of stocks held.")
     keep_rank: int = param(
         40,
         "Keep a holding while its rank is this or better, even if it has dropped out of "
@@ -135,6 +187,17 @@ class StockFactorParams:
     value_weight: float = param(1.0, "Weight of value in the composite score.", step=0.25)
     quality_weight: float = param(1.0, "Weight of quality in the composite score.", step=0.25)
     sector_neutral: bool = param(False, "Rank each factor within its sector instead of overall.")
+    avoid_model: str = param(
+        "none",
+        "A veto: drop any stock this trained model ranks in its worst fifth before picking. "
+        "The models are better at spotting stocks to avoid than at picking winners. "
+        "Backtests then start when the model's predictions do.",
+        choices=("none", "xgb", "ridge"),
+    )
+    max_sector: float = max_sector_param()
+    weighting: str = weighting_param()
+    max_weight: float = max_weight_param()
+    vol_target: float = vol_target_param()
 
 
 class StockFactors:
@@ -154,7 +217,7 @@ class StockFactors:
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "momentum", "earnings_yield",
         "book_to_market", "gross_profitability", "momentum_rank", "value_rank",
-        "quality_rank", "score",
+        "quality_rank", "score", "model_score",
     )
 
     def __init__(self, params: StockFactorParams | None = None):
@@ -164,6 +227,36 @@ class StockFactors:
             raise ValueError("at least one factor weight must be positive")
         if p.top_n < 1 or p.keep_rank < p.top_n:
             raise ValueError("top_n must be at least 1 and keep_rank at least top_n")
+        check_construction(p)
+        self.uses_model = p.avoid_model != "none"
+
+    def extra_symbols(self) -> list[str]:
+        return [RISK_FREE]  # where a volatility target or a cap parks cash
+
+    def available_from(self, data: Dataset) -> pd.Timestamp | None:
+        """The first date it can be ranked honestly, when that's later than its warm-up."""
+        if not self.uses_model:
+            return None
+        from ..ml import predict
+
+        return pd.Timestamp(predict.meta(data, self.params.avoid_model)["first_prediction"])
+
+    def status(self, data: Dataset) -> str | None:
+        if not self.uses_model:
+            return None
+        from ..ml import predict
+
+        return "Veto by: " + predict.status(data, self.params.avoid_model)
+
+    def cache_key(self, data: Dataset) -> str:
+        if not self.uses_model:
+            return ""
+        from ..ml import predict
+
+        try:
+            return predict.meta(data, self.params.avoid_model)["trained_at"]
+        except ValueError:
+            return ""
 
     def prices(self, data: Dataset) -> pd.DataFrame:
         return data.stock_prices()
@@ -175,11 +268,18 @@ class StockFactors:
         p = self.params
         prices = data.stock_prices_filled()
         snapshot = data.stock_snapshot(dates)
+        vetoes = None
+        if self.uses_model:
+            from ..ml import predict  # the ML code builds on this module
+
+            vetoes = predict.ranked(data, p.avoid_model, dates)
         tables = {}
         for date, s in snapshot.groupby("date"):
             i = data.calendar.get_loc(date)
             if i < self.warmup:
                 continue
+            if vetoes is not None and date not in vetoes:
+                continue  # no honest model score for this date, so no veto and no table
             s = s.set_index("ticker")
             s = s[
                 (s["price"] >= p.min_price)
@@ -199,6 +299,10 @@ class StockFactors:
 
             has_value = s["earnings_yield"].notna() | s["book_to_market"].notna()
             s = s[s["momentum"].notna() & has_value & s["gross_profitability"].notna()]
+            if vetoes is not None:
+                # The model's percentile, 1 = best. Stocks it didn't score are kept.
+                s["model_score"] = vetoes[date]["score"].reindex(s.index)
+                s = s[~(s["model_score"] <= AVOID_FRACTION)]
             if s.empty:
                 continue
             groups = s["sector"] if p.sector_neutral else None
@@ -219,15 +323,36 @@ class StockFactors:
         return tables
 
     def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
-        return top_with_buffer(table["rank"], previous, self.params.top_n, self.params.keep_rank)
+        p = self.params
+        return top_with_buffer(table["rank"], previous, p.top_n, p.keep_rank,
+                               table.get("sector"), p.max_sector)
 
 
-def top_with_buffer(ranks: pd.Series, previous: pd.Index, top_n: int, keep_rank: int) -> pd.Series:
-    """Equal weights in the top_n, keeping earlier holdings still ranked keep_rank or better."""
+def top_with_buffer(ranks: pd.Series, previous: pd.Index, top_n: int, keep_rank: int,
+                    sectors: pd.Series | None = None, max_sector: float = 1.0) -> pd.Series:
+    """Equal weights in the top_n, keeping earlier holdings still ranked keep_rank or
+    better. With max_sector below 1, no sector supplies more than that share of the
+    names: the next best from other sectors take the places."""
+    limited = sectors is not None and max_sector < 1
+    limit = max(1, math.floor(max_sector * top_n + 1e-9)) if limited else top_n
+    chosen, taken, counts = [], set(), {}
+
+    def take(candidates) -> None:
+        for ticker in candidates:
+            if len(chosen) >= top_n:
+                return
+            if ticker in taken:
+                continue
+            sector = sectors.get(ticker) if limited else None
+            if counts.get(sector, 0) >= limit:
+                continue
+            chosen.append(ticker)
+            taken.add(ticker)
+            counts[sector] = counts.get(sector, 0) + 1
+
     keep = ranks.reindex(previous).dropna()
-    keep = keep[keep <= keep_rank].sort_values().index[:top_n].tolist()
-    fill = [t for t in ranks.sort_values().index if t not in keep][: top_n - len(keep)]
-    chosen = keep + fill
+    take(keep[keep <= keep_rank].sort_values().index)
+    take(ranks.sort_values().index)
     return pd.Series(1.0 / len(chosen), index=chosen) if chosen else pd.Series(dtype=float)
 
 
@@ -247,7 +372,7 @@ class EtfRotationParams:
         "Treasuries, credit, gold and commodities. sectors: the eleven S&P 500 sector funds.",
         choices=tuple(ETF_UNIVERSES),
     )
-    top_n: int = param(3, "Number of funds held, equally weighted.")
+    top_n: int = param(3, "Number of funds held.")
     lookback_months: tuple[int, ...] = param(
         (3, 6, 12),
         "Momentum is the average total return over these lookbacks.",
@@ -260,6 +385,9 @@ class EtfRotationParams:
     )
     rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly", "weekly"))
     cost_bps: float = param(5.0, "Trading cost per side in basis points of the amount traded.")
+    weighting: str = weighting_param()
+    max_weight: float = max_weight_param()
+    vol_target: float = vol_target_param()
 
 
 class EtfRotation:
@@ -279,6 +407,7 @@ class EtfRotation:
             raise ValueError("lookback_months needs at least one period")
         if self.params.top_n < 1:
             raise ValueError("top_n must be at least 1")
+        check_construction(self.params)
         self.funds = ETF_UNIVERSES[self.params.universe]
         self.warmup = max(self.params.lookback_months) * MONTH
         returns = tuple(f"return_{m}m" for m in sorted(self.params.lookback_months))
@@ -344,7 +473,7 @@ class MlStockParams:
         "model, the baseline the trees have to beat.",
         choices=ML_MODELS,
     )
-    top_n: int = param(20, "Number of stocks held, equally weighted.")
+    top_n: int = param(20, "Number of stocks held.")
     keep_rank: int = param(
         40,
         "Keep a holding while its rank is this or better, even if it has dropped out of "
@@ -357,6 +486,10 @@ class MlStockParams:
     cost_bps: float = param(
         10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
     )
+    max_sector: float = max_sector_param()
+    weighting: str = weighting_param()
+    max_weight: float = max_weight_param()
+    vol_target: float = vol_target_param()
 
 
 class MlStocks:
@@ -372,6 +505,7 @@ class MlStocks:
     )
     warmup = 12 * MONTH
     uses_stock_panels = True
+    uses_model = True
     factor_columns = ("score",)
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "mom_12_1", "earnings_yield",
@@ -383,6 +517,15 @@ class MlStocks:
         p = self.params
         if p.top_n < 1 or p.keep_rank < p.top_n:
             raise ValueError("top_n must be at least 1 and keep_rank at least top_n")
+        check_construction(p)
+
+    def extra_symbols(self) -> list[str]:
+        return [RISK_FREE]
+
+    def available_from(self, data: Dataset) -> pd.Timestamp | None:
+        from ..ml import predict
+
+        return pd.Timestamp(predict.meta(data, self.params.model)["first_prediction"])
 
     def prices(self, data: Dataset) -> pd.DataFrame:
         return data.stock_prices()
@@ -396,7 +539,9 @@ class MlStocks:
         return predict.ranked(data, self.params.model, dates)
 
     def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
-        return top_with_buffer(table["rank"], previous, self.params.top_n, self.params.keep_rank)
+        p = self.params
+        return top_with_buffer(table["rank"], previous, p.top_n, p.keep_rank,
+                               table.get("sector"), p.max_sector)
 
     def status(self, data: Dataset) -> str:
         from ..ml import predict
@@ -413,12 +558,117 @@ class MlStocks:
             return ""
 
 
+# ---------------------------------------------------------------- core and sleeve
+
+# The portfolios a blend is made of: a strategy and the settings that differ from
+# its defaults. etf-rotation-5 is the five-fund, six-month variant, the most robust
+# in the full-history sweep.
+BLEND_CORES = {
+    "etf-rotation-5": (EtfRotation, EtfRotationParams(top_n=5, lookback_months=(6,))),
+    "etf-rotation": (EtfRotation, EtfRotationParams()),
+}
+BLEND_SLEEVES = {
+    "stock-factors-veto": (StockFactors, StockFactorParams(avoid_model="xgb")),
+    "stock-factors": (StockFactors, StockFactorParams()),
+    "ml-stocks": (MlStocks, MlStockParams()),
+}
+
+
+@dataclass(frozen=True)
+class BlendParams:
+    core: str = param(
+        "etf-rotation-5",
+        "The larger part. etf-rotation-5: five funds on 6-month momentum. etf-rotation: its "
+        "defaults (three funds; 3, 6 and 12 months).",
+        choices=tuple(BLEND_CORES),
+    )
+    sleeve: str = param(
+        "stock-factors-veto",
+        "The smaller part, in stocks. stock-factors-veto: stock-factors without the stocks "
+        "the XGBoost model ranks in its worst fifth. stock-factors and ml-stocks: their "
+        "defaults.",
+        choices=tuple(BLEND_SLEEVES),
+    )
+    sleeve_weight: float = param(0.3, "Share of the portfolio in the sleeve.", step=0.1)
+    rebalance: str = param("monthly", "Both parts rebalance monthly.", choices=("monthly",))
+    cost_bps: float = param(
+        8.0, "Trading cost per side in basis points, for funds and stocks alike."
+    )
+    weighting: str = weighting_param()
+    max_weight: float = max_weight_param()
+    vol_target: float = vol_target_param()
+
+
+class Blend:
+    name = "blend"
+    title = "Core and sleeve"
+    description = (
+        "Two strategies held side by side: a core of ETF rotation and a smaller sleeve of "
+        "stocks, each run as it would be alone and rebalanced together. The parts move "
+        "differently, so the mix is steadier than the sleeve alone. Sizing, caps and a "
+        "volatility target apply to the combined portfolio."
+    )
+    uses_stock_panels = True
+    factor_columns = ()
+    display_columns = ("part", "rank", "name", "sector", "price", "score")
+
+    def __init__(self, params: BlendParams | None = None):
+        self.params = validate(params or BlendParams())
+        p = self.params
+        if not 0 < p.sleeve_weight < 1:
+            raise ValueError("sleeve_weight must be between 0 and 1")
+        check_construction(p)
+        core_cls, core_params = BLEND_CORES[p.core]
+        sleeve_cls, sleeve_params = BLEND_SLEEVES[p.sleeve]
+        self.core, self.sleeve = core_cls(core_params), sleeve_cls(sleeve_params)
+        self.warmup = max(self.core.warmup, self.sleeve.warmup)
+        self.uses_snapshots = getattr(self.sleeve, "uses_snapshots", False)
+        self.uses_model = getattr(self.sleeve, "uses_model", False)
+
+    def extra_symbols(self) -> list[str]:
+        return [*self.core.funds, RISK_FREE]
+
+    def available_from(self, data: Dataset) -> pd.Timestamp | None:
+        return self.sleeve.available_from(data)
+
+    def status(self, data: Dataset) -> str | None:
+        return self.sleeve.status(data) if hasattr(self.sleeve, "status") else None
+
+    def cache_key(self, data: Dataset) -> str:
+        return self.sleeve.cache_key(data) if hasattr(self.sleeve, "cache_key") else ""
+
+    def prices(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_prices()
+
+    def returns(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_returns()
+
+    def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
+        core, sleeve = self.core.rank(data, dates), self.sleeve.rank(data, dates)
+        tables = {}
+        for date in dates:
+            if date in core and date in sleeve:
+                tables[date] = pd.concat([core[date].assign(part="core"),
+                                          sleeve[date].assign(part="sleeve")])
+        return tables
+
+    def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
+        share = self.params.sleeve_weight
+        parts = []
+        for strategy, name, weight in ((self.core, "core", 1 - share),
+                                       (self.sleeve, "sleeve", share)):
+            own = table[table["part"] == name].dropna(axis=1, how="all")
+            parts.append(strategy.select(own, previous.intersection(own.index)) * weight)
+        return pd.concat(parts).groupby(level=0, sort=False).sum()
+
+
 # ---------------------------------------------------------------- registry
 
 STRATEGIES = {cls.name: (cls, params) for cls, params in [
     (StockFactors, StockFactorParams),
     (EtfRotation, EtfRotationParams),
     (MlStocks, MlStockParams),
+    (Blend, BlendParams),
 ]}
 
 

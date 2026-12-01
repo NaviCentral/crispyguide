@@ -157,6 +157,40 @@ daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
+## Portfolio construction
+
+A strategy's picks become a portfolio through settings every strategy carries.
+The backtester, the screener, trade lists and forward tracking share one step
+(`research/construction.py`), so they always agree.
+
+- **`weighting`**: `equal`, or `inverse_vol` to size each position by 1 / its
+  volatility over the past 3 months, so each carries similar risk.
+- **`max_weight`**: a cap on any one position. What it gives up goes to the
+  others, or to T-bills once every position is at the cap.
+- **`vol_target`**: when the portfolio's recent volatility is above the target,
+  every position is scaled down and the rest held in T-bills (BIL), which earn
+  interest in backtests. It never borrows to scale up.
+- **`max_sector`** (stock strategies): the most names one sector may supply;
+  the next best-ranked stocks from other sectors take the places.
+- **`avoid_model`** (stock-factors): a veto. The models are better at spotting
+  stocks to avoid than at picking winners, so this drops any stock the chosen
+  model ranks in its worst fifth before picking. Backtests then start when the
+  model's walk-forward predictions do.
+
+A fourth strategy, **`blend`**, holds a core of ETF rotation beside a smaller
+sleeve of stocks (`core`, `sleeve`, `sleeve_weight`), each run as it would be
+alone. The parts move differently, so the mix is steadier than the sleeve.
+
+Every backtest also reports **trades per rebalance**: the orders to place each
+time, counting entries, exits and resizes of over a quarter of a position. With
+every trade placed by hand, that matters as much as turnover.
+
+The Portfolio tab shows where the XGBoost model ranks each holding and
+watchlist stock, and warns about any in its worst fifth.
+
+`cg sweep run STRATEGY --preset construction` sweeps these settings; the
+Backtest tab's Robustness section offers the same under **Vary**.
+
 ## How sure is a result?
 
 A backtest gives one number from one history. Two tools say how much to read
@@ -186,6 +220,7 @@ history. A sweep runs the whole neighbourhood of settings and shows:
 
 ```
 cg sweep run stock-factors                      # the standard grid: 336 variants
+cg sweep run blend --preset construction        # veto, limits, sizing, volatility target
 cg sweep run etf-rotation --grid top_n 1 2 3 --grid cash_filter true false
 cg sweep list
 cg sweep show ID

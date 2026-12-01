@@ -473,7 +473,7 @@ def cmd_sweep(settings, args) -> int:
 
     grid = sweep.parse_grid(args.grid) if args.grid else None
     sweep_id = sweep.run(settings.lake, data_dir, args.strategy, grid, args.start, args.end,
-                         args.workers, progress)
+                         args.workers, progress, args.preset)
     print(file=sys.stderr)
     meta, _ = sweep.load(data_dir, sweep_id)
     print(f"{meta['variants']:,} variants in {meta['seconds']:.0f} s on {meta['workers']} "
@@ -694,6 +694,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--start", metavar="YYYY-MM-DD")
     a.add_argument("--end", metavar="YYYY-MM-DD")
     a.add_argument("--workers", type=int, help="parallel processes (default: by core count)")
+    a.add_argument("--preset", choices=("standard", "construction"), default="standard",
+                   help="which built-in grid: standard varies what is picked; construction "
+                        "varies the veto, sector limits, sizing and volatility target")
     actions.add_parser("list", help="saved sweeps, and any still running")
     a = actions.add_parser("show", help="a saved sweep's summary and best variants")
     a.add_argument("id")
