@@ -96,6 +96,10 @@ with health_tab:
     )
     usable, nas_text = config.nas_status(settings)
     (st.success if usable else st.info)(f"**NAS storage**: {nas_text}")
+    if "macro" in tables:
+        from crispyguide import fred
+
+        st.caption(fred.NOTICE)
     st.subheader("Checks")
     for check in validate.run(settings.lake):
         text = f"**{check.name}**: {check.detail}"

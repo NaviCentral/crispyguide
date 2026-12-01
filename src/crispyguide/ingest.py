@@ -6,7 +6,7 @@ import logging
 import zipfile
 from datetime import date, timedelta
 
-from . import rates, store
+from . import fred, rates, store
 from .config import Settings
 from .sharadar import TEST_KEY, Sharadar, SharadarError
 
@@ -70,6 +70,12 @@ def refresh_all(settings: Settings, *, force: bool = False) -> list[str]:
     except (rates.RatesError, OSError) as exc:
         log.error("rates: %s", exc)
         failed.append("rates")
+    if settings.fred_key:  # optional: economic and market series from FRED
+        try:
+            fred.refresh(settings)
+        except (fred.FredError, OSError) as exc:
+            log.error("macro: %s", exc)
+            failed.append("macro")
     return failed
 
 

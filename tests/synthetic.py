@@ -22,6 +22,7 @@ PRIMARY_KEYS = {
     "insiders": ["ticker", "date", "formtype", "ownername", "rownum"],
     "sp500": ["date", "action", "ticker"],
     "rates": ["date"],
+    "macro": ["series", "date", "known_from"],
 }
 SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings

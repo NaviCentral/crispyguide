@@ -243,6 +243,53 @@ class Dataset:
 
         return self._cached("rates", load)
 
+    def _macro_rows(self, series: str) -> pd.DataFrame:
+        if "macro" not in self.version:
+            raise ValueError("the lake has no macro table: set FRED_API_KEY and run "
+                             "`cg macro --update`")
+
+        def load():
+            rows = self.query(
+                "SELECT date, value, known_from, known_until FROM macro WHERE series = $s "
+                "ORDER BY known_from, date", {"s": series})
+            for column in ("date", "known_from", "known_until"):
+                rows[column] = as_dates(rows[column])
+            return rows
+
+        rows = self._cached(("macro", series), load)
+        if rows.empty:
+            raise ValueError(f"the macro table has no series {series!r}")
+        return rows
+
+    def macro_asof(self, series: str, when) -> pd.Series:
+        """A FRED series as it stood at the close on `when`: each period's figure as
+        then published, indexed by the period's date. Later revisions, and periods
+        not yet reported, are absent, so anything computed from it (a change over a
+        year, an average) is what could have been computed that day."""
+        rows = self._macro_rows(series)
+        when = pd.Timestamp(when)
+        stood = rows[(rows["known_from"] <= when)
+                     & (rows["known_until"].isna() | (rows["known_until"] >= when))]
+        stood = stood.drop_duplicates("date", keep="last").sort_values("date")
+        return stood.set_index("date")["value"]
+
+    def macro(self, series: str, max_age_days: int = 100) -> pd.Series:
+        """The headline figure of a FRED series at each close: the most recent
+        period's value as last published by then, on the trading calendar. Missing
+        before the first publication, and once nothing new has been published for
+        `max_age_days`."""
+        rows = self._macro_rows(series)
+        # In order of publication, the rows about the newest period reported so far:
+        # a first figure for a new period, or a revision of the newest one.
+        newest = rows[rows["date"] >= rows["date"].cummax()]
+        events = newest.groupby("known_from")["value"].last()
+        when = pd.Series(events.index, index=events.index)
+        both = events.index.union(self.calendar)
+        value = events.reindex(both).ffill().reindex(self.calendar)
+        published = when.reindex(both).ffill().reindex(self.calendar)
+        age = (pd.Series(self.calendar, index=self.calendar) - published).dt.days
+        return value.where(age <= max_age_days)
+
     def cash_returns(self) -> pd.Series | None:
         """What T-bills earned each trading day, modelled: the 3-month Treasury yield
         at the previous close, for the calendar days since, less the T-bill fund's

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -26,7 +26,7 @@ DEFAULT_TABLES = (
 
 @dataclass(frozen=True)
 class Settings:
-    api_key: str | None
+    api_key: str | None = field(repr=False)  # keys never show when settings are printed
     years: str
     data_dir: Path
     notebook_dir: Path
@@ -35,6 +35,8 @@ class Settings:
     filings_dir: Path | None = None  # default: filings/ on the NAS
     # Who we tell the SEC we are when fetching filings: a name and an email address.
     sec_contact: str | None = None
+    # For economic and market series from FRED (fred.py); without it that source is skipped.
+    fred_key: str | None = field(default=None, repr=False)
 
     def nas(self) -> Path | None:
         """The NAS share, for bulk data too big for this machine's own disk (text
@@ -73,6 +75,7 @@ def load() -> Settings:
         filings_dir=(Path(os.environ["CG_FILINGS_DIR"]).expanduser()
                      if os.environ.get("CG_FILINGS_DIR") else None),
         sec_contact=os.environ.get("CG_SEC_CONTACT", "").strip() or None,
+        fred_key=os.environ.get("FRED_API_KEY", "").strip() or None,
     )
 
 

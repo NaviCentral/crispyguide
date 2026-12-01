@@ -10,10 +10,10 @@ manifest). The history comes as one long archive plus a file per recent year, so
 a refresh downloads the list, then only the files that changed: on most days the
 current year's, about 20 KB.
 
-Why here and not FRED: the Treasury is the original publisher, needs no account,
-and its figures are U.S. government work in the public domain. FRED republishes
-the same numbers, but its API terms don't allow keeping what it serves in a
-database or using it to build models.
+The Treasury is the original publisher, needs no account or key, and its figures
+are U.S. government work in the public domain, so the yields that cash returns
+and backtests depend on come from here. Series the Treasury doesn't publish
+(volatility, credit spreads, the economic releases) come from FRED: see fred.py.
 """
 
 from __future__ import annotations

@@ -68,6 +68,20 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
   yield_4m for recent years). Some maturities have gaps (no 1-month before August
   2001, no 30-year from 2002 to 2006). The yield curve is inverted when yield_10y is
   below yield_3m. Not every lake has this table.
+- macro: economic and market series from FRED, one row per published value:
+  series, date (the day, week ending or month beginning the figure is for), value,
+  known_from, known_until (NULL for the value that stands today), date_estimated.
+  Series: VIXCLS (VIX), BAA10Y (Baa corporate yield over the 10-year Treasury, the
+  long history of credit stress), BAMLH0A0HYM2 and BAMLC0A0CM (high-yield and
+  investment-grade bond spreads, last 3 years only), DFF (federal funds rate),
+  T10YIE (10-year expected inflation), ICSA (weekly jobless claims), UNRATE
+  (unemployment rate), PAYEMS (payroll jobs, thousands), CPIAUCSL and CPILFESL
+  (consumer price index, all items and excluding food and energy), INDPRO
+  (industrial production). From 1990. The economic releases are revised and every
+  version is kept: for today's figures filter known_until IS NULL; for what was
+  known on a past day D filter known_from <= D AND (known_until IS NULL OR
+  known_until >= D). Inflation is the change in the CPI index over 12 months. Not
+  every lake has this table.
 History: stock and SPY prices from the end of 1997 (nearly 29 years, through the
 dot-com bust, 2008, 2020 and 2022), daily metrics from December 1998, fundamentals
 from the 1990s. Many ETFs start later; check a fund's first price date before

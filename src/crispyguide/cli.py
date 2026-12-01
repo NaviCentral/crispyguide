@@ -67,6 +67,28 @@ def cmd_rates(settings, args) -> int:
     return 0
 
 
+def cmd_macro(settings, args) -> int:
+    from . import fred
+
+    try:
+        if args.update:
+            changed = fred.refresh(settings)
+            print("macro: " + ("updated" if changed else "already up to date"))
+        table = fred.summary(settings.lake)
+    except fred.FredError as exc:
+        log.error("%s", exc)
+        return 1
+    for r in table.to_dict("records"):
+        earlier = r["a year before"]
+        before = "" if earlier != earlier else f"   a year before {earlier:,.2f}"
+        print(f"{r['series']:<13}{r['latest']:>14,.2f}  for {r['for']}, published "
+              f"{r['published']}{before}")
+        print(f"{'':<13}{r['what']} ({r['unit']}; from {r['since']})")
+    print()
+    print(fred.NOTICE)
+    return 0
+
+
 def cmd_sample(settings, args) -> int:
     ingest.load_sample(settings)
     _print_checks(settings)
@@ -705,6 +727,10 @@ def main(argv: list[str] | None = None) -> int:
         fn=cmd_sample
     )
     sub.add_parser("validate", help="run data health checks").set_defaults(fn=cmd_validate)
+
+    p = sub.add_parser("macro", help="economic and market series from FRED: the latest of each")
+    p.add_argument("--update", action="store_true", help="fetch them again (needs FRED_API_KEY)")
+    p.set_defaults(fn=cmd_macro)
 
     p = sub.add_parser("rates", help="Treasury yields: the latest curve, from the U.S. Treasury")
     p.add_argument("--update", action="store_true", help="fetch what the Treasury has published")

@@ -83,6 +83,32 @@ def run(lake: Path) -> list[Check]:
                       f"{missing:,} of {days:,} days lack one")
             )
 
+        if "macro" in tables:
+            # The daily market series should arrive every day; releases come when they come.
+            latest, series = con.execute(
+                "SELECT max(date) FILTER (WHERE date_estimated AND known_until IS NULL), "
+                "count(DISTINCT series) FROM macro"
+            ).fetchone()
+            age = (date.today() - latest).days if latest else None
+            checks.append(
+                Check(
+                    "macro: fresh",
+                    age is not None and age <= MAX_STALE_DAYS,
+                    "warn",
+                    f"{series} series from FRED, latest market figure {latest}"
+                    + (f", {age} days old" if age is not None else ""),
+                )
+            )
+            overlap = con.execute(
+                "SELECT count(*) FROM macro a JOIN macro b ON a.series = b.series "
+                "AND a.date = b.date AND a.known_from < b.known_from "
+                "AND (a.known_until IS NULL OR a.known_until >= b.known_from)"
+            ).fetchone()[0]
+            checks.append(
+                Check("macro: one value at a time", overlap == 0, "fail",
+                      f"{overlap:,} figures with two published values on the same day")
+            )
+
         if "tickers" in tables:
             delisted = con.execute("SELECT count(*) FROM tickers WHERE isdelisted = 'Y'").fetchone()[0]
             checks.append(

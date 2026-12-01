@@ -223,12 +223,10 @@ checks each against its checksum, and refuses a file with yields outside 0-25%
 or one that ends before what is already held. No account or key is needed, and
 the figures are U.S. government work in the public domain.
 
-FRED, the St. Louis Fed's data service, republishes the same numbers and many
-more. Its API terms of use, as read in December 2026, don't allow storing or
-caching what the API serves, or using it in connection with developing or
-training machine-learning systems, and this system does both with its data. So
-nothing here uses FRED. The Federal Reserve Board's own download of these
-yields also works, but its page says that download is being retired in 2027.
+The yields that cash returns and backtests rest on come from the Treasury
+because it is the original publisher. What it doesn't publish (volatility,
+credit spreads, the economic releases) comes from FRED: see
+[Economic data](#economic-data-fred).
 
 What the yields are used for:
 
@@ -284,6 +282,68 @@ across nine combinations of portfolio size and lookback. Neither earns a place:
 
 So both stay off. What Treasury yields contribute is the honest cash return, not
 a timing signal.
+
+## Economic data (FRED)
+
+The `macro` table holds a dozen series from FRED, the St. Louis Fed's data
+service, from 1990. It is optional: set `FRED_API_KEY` in `.env` (a free key
+from fred.stlouisfed.org) and `cg update` refreshes it with everything else;
+without a key it is skipped. `cg macro` prints the latest of each series.
+
+This product uses the FRED® API but is not endorsed or certified by the Federal
+Reserve Bank of St. Louis. FRED's terms of use place conditions on what may be
+done with what its API serves, and some series belong to third parties; read
+them before turning this on.
+
+| Series | What it is |
+|---|---|
+| `VIXCLS` | VIX: the S&P 500's expected volatility |
+| `BAA10Y` | Baa corporate bond yield over the 10-year Treasury (Moody's): credit stress, with a long history |
+| `BAMLH0A0HYM2`, `BAMLC0A0CM` | High-yield and investment-grade bond spreads (ICE BofA). FRED serves only the last three years |
+| `DFF` | Federal funds rate |
+| `T10YIE` | Inflation expected over the next 10 years, from Treasury prices (from 2003) |
+| `ICSA` | New claims for unemployment benefit, weekly |
+| `UNRATE`, `PAYEMS` | Unemployment rate; jobs on nonfarm payrolls |
+| `CPIAUCSL`, `CPILFESL` | Consumer price index, all items and excluding food and energy |
+| `INDPRO` | Industrial production |
+
+Adding a series is one line in `SERIES` in `src/crispyguide/fred.py`.
+
+**Nothing is readable before it was public.** Economic releases are revised,
+sometimes for years: a month's payroll figure has had up to 24 published values.
+A backtest that used today's figure for 2008 would know more than anyone did at
+the time. So the table keeps every version FRED has on record, one row each:
+
+```
+series, date, value, known_from, known_until, date_estimated
+```
+
+`date` is the period the figure is for (the day, the week ending, or the month
+beginning). `known_from` to `known_until` is when that value was the published
+one; `known_until` is empty for the value that stands today.
+
+```sql
+-- today's figures
+SELECT date, value FROM macro WHERE series = 'UNRATE' AND known_until IS NULL;
+-- the unemployment rate as it was known on 2008-10-01
+SELECT date, value FROM macro WHERE series = 'UNRATE'
+  AND known_from <= DATE '2008-10-01'
+  AND (known_until IS NULL OR known_until >= DATE '2008-10-01');
+```
+
+In research code, `Dataset.macro_asof(series, day)` is that second query, and
+`Dataset.macro(series)` is the headline figure at each close: the newest
+period's value as last published by then.
+
+`date_estimated` marks rows whose `known_from` is assumed, not recorded:
+
+- Market series (the first six) are never revised. Each day's value counts as
+  known from the next business day, which is when the morning update can first
+  have it.
+- FRED's record of a release's versions starts somewhere: for weekly claims, in
+  May 2009. Earlier figures are today's values, dated by the release's usual
+  delay (five days for claims). The monthly releases above are on record for
+  the whole period.
 
 ## Insider trades
 
@@ -661,8 +721,9 @@ updated in place whenever its instructions or tools change in
 | Command | What it does |
 |---|---|
 | `cg status` | Show tables, row counts, and last sync |
-| `cg update` | Reload tables Sharadar has republished and the Treasury's yields, then validate |
+| `cg update` | Reload tables Sharadar has republished, the Treasury's yields and the FRED series, then validate |
 | `cg rates [--update] [--days N]` | The latest Treasury yield curve |
+| `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
 | `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, scheduled favourites |
@@ -704,6 +765,9 @@ in a couple of minutes.
   and the 6-week, 2-month and 4-month are recent. The `funds` table has BIL only
   from its launch; the modelled history before it exists in backtests, not in
   the table.
+- `macro` has several rows for one figure when it was revised. Filter on
+  `known_until IS NULL` for today's values, or on a day between `known_from` and
+  `known_until` for what was known then.
 - The Sharadar licence is for personal use.
 
 ## Development and deployment
