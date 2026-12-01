@@ -37,9 +37,11 @@ LABELS = {
     "bought_share": "Bought / market cap",
     "part": "Part",
     "beats_cash": "Beats T-bills",
+    "carry": "Yield over T-bills",
+    "stand_aside": "Stands aside (curve inverted)",
 }
 PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability",
-           "bought_share"}
+           "bought_share", "carry"}
 DECIMAL = {"book_to_market", "momentum_rank", "value_rank", "quality_rank", "score",
            "model_score"}
 
@@ -180,6 +182,24 @@ def _tile(column, metric: str, stats: dict, percent: bool) -> None:
         column.metric(metric, f"{value:.1%}", f"{(value - bench) * 100:+.1f} pts vs SPY")
     else:
         column.metric(metric, f"{value:.2f}", f"{value - bench:+.2f} vs SPY")
+
+
+def _cash_note(meta: dict, data: Dataset) -> str | None:
+    """Says so when a run's T-bills are partly modelled, or (a run from before the
+    lake had Treasury yields) earned nothing."""
+    start = pd.Timestamp(meta["start"])
+    if "rates" in meta.get("data", {}):
+        launched = data.cash_modelled_before()
+        if launched is not None and start < launched:
+            return (f"T-bills ({RISK_FREE}) before {launched:%B %Y}, when that fund began, are "
+                    "modelled from the 3-month Treasury yield less the fund's fee. Cash held "
+                    "then earns that, and the Sharpe ratios are measured against it.")
+        return None
+    if data.rates() is not None and start < (data.cash_modelled_before() or start):
+        return ("This run was made before the lake held Treasury yields: its cash earned "
+                "nothing before the T-bill fund began in 2007. Run it again for T-bill "
+                "returns throughout.")
+    return None
 
 
 def _show_run(meta: dict, frames: dict[str, pd.DataFrame]) -> None:
@@ -346,6 +366,7 @@ def _grid_size(strategy_name: str, preset: str) -> int:
 PRESETS = {
     "standard": "what it picks (the standard grid)",
     "construction": "how picks become a portfolio (veto, limits, sizing, volatility target)",
+    "rates": "what Treasury yields add (bond carry, the yield-curve filter)",
 }
 
 
@@ -528,6 +549,9 @@ def backtest_tab(strategy, data: Dataset, settings) -> None:
     meta, frames = _load_run(str(settings.data_dir), run_id)
     st.divider()
     _show_run(meta, frames)
+    note = _cash_note(meta, data)
+    if note:
+        st.caption(note)
     st.divider()
     st.subheader("Compare saved runs")
     _compare(settings, saved)

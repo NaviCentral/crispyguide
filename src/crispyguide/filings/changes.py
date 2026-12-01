@@ -53,3 +53,5 @@ MEASURES = ("sim_cosine", "sim_jaccard", "risk_cosine", "risk_jaccard", "mdna_co
             "mdna_jaccard", "length_change", "risk_length_change")
 # From the embedding model on the GPU worker (embed.py), when that has been run.
 SEMANTIC = ("risk_semantic", "risk_new_share", "risk_dropped_share")
+# Measures where a higher value means the report changed more, not less.
+HIGHER_IS_CHANGE = frozenset({"risk_new_share", "risk_dropped_share"})

@@ -110,7 +110,17 @@ CONSTRUCTION_GRIDS = {
         "vol_target": ["0", "0.1", "0.12"],
     },
 }
-GRIDS = {"standard": DEFAULT_GRIDS, "construction": CONSTRUCTION_GRIDS}
+# What Treasury yields add to the rotation, around the sizes and lookbacks that did
+# best in the standard sweep.
+RATES_GRIDS = {
+    "etf-rotation": {
+        "top_n": ["3", "4", "5"],
+        "lookback_months": ["3,6,12", "6", "6,12"],
+        "carry": ["0", "1", "2", "4"],
+        "curve_filter": ["false", "true"],
+    },
+}
+GRIDS = {"standard": DEFAULT_GRIDS, "construction": CONSTRUCTION_GRIDS, "rates": RATES_GRIDS}
 
 
 def grid_for(strategy: str, preset: str = "standard") -> dict[str, list[str]] | None:

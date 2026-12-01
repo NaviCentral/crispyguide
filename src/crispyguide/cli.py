@@ -37,7 +37,7 @@ def cmd_status(settings, args) -> int:
     for name, meta in sorted(tables.items()):
         print(
             f"{name:<14}{meta['rows']:>12,} rows {meta['size'] / 1e6:>9.1f} MB  "
-            f"{meta['source']:<7}synced {meta['synced_at']}"
+            f"{meta['source']:<9}synced {meta['synced_at']}"
         )
     return 0
 
@@ -46,6 +46,25 @@ def cmd_update(settings, args) -> int:
     failed = ingest.refresh_all(settings, force=args.force)
     healthy = _print_checks(settings)
     return 1 if failed or not healthy else 0
+
+
+def cmd_rates(settings, args) -> int:
+    from . import rates
+
+    try:
+        if args.update:
+            changed = rates.refresh(settings)
+            print("rates: " + ("updated" if changed else "already up to date"))
+        recent = rates.latest(settings.lake, args.days)
+    except rates.RatesError as exc:
+        log.error("%s", exc)
+        return 1
+    print(rates.describe(recent.iloc[-1]))
+    if args.days > 1:
+        shown = recent.dropna(axis=1, how="all")
+        print()
+        print(shown.to_string(index=False, float_format=lambda x: f"{x:.2f}", na_rep=""))
+    return 0
 
 
 def cmd_sample(settings, args) -> int:
@@ -687,6 +706,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("validate", help="run data health checks").set_defaults(fn=cmd_validate)
 
+    p = sub.add_parser("rates", help="Treasury yields: the latest curve, from the U.S. Treasury")
+    p.add_argument("--update", action="store_true", help="fetch what the Treasury has published")
+    p.add_argument("--days", type=int, default=1, help="also list this many recent days")
+    p.set_defaults(fn=cmd_rates)
+
     p = sub.add_parser("schedule", help="every day at a set local time: update the lake, sync "
                                         "brokers, ask scheduled favourites")
     p.add_argument("--at", default="06:30", metavar="HH:MM")
@@ -783,9 +807,11 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--start", metavar="YYYY-MM-DD")
     a.add_argument("--end", metavar="YYYY-MM-DD")
     a.add_argument("--workers", type=int, help="parallel processes (default: by core count)")
-    a.add_argument("--preset", choices=("standard", "construction"), default="standard",
+    a.add_argument("--preset", choices=("standard", "construction", "rates"),
+                   default="standard",
                    help="which built-in grid: standard varies what is picked; construction "
-                        "varies the veto, sector limits, sizing and volatility target")
+                        "varies the veto, sector limits, sizing and volatility target; "
+                        "rates varies what Treasury yields add to the ETF rotation")
     actions.add_parser("list", help="saved sweeps, and any still running")
     a = actions.add_parser("show", help="a saved sweep's summary and best variants")
     a.add_argument("id")

@@ -177,7 +177,8 @@ Two example strategies:
   12-month total return. The default list covers US large, tech and small caps,
   developed and emerging markets, REITs, Treasuries, credit, gold and
   commodities. A pick that isn't beating T-bills (BIL) is held as T-bills
-  instead.
+  instead. Two optional settings use Treasury yields: see
+  [Treasury yields](#treasury-yields).
 
 How the backtester avoids flattering itself:
 
@@ -197,14 +198,61 @@ were at the time. Prices go back to the end of 1997, so after the 12-month
 lookback a stock backtest covers 1999 onward: about 335 monthly rebalances
 through the dot-com bust, 2008, 2020 and 2022. Many ETFs start later, and BIL
 (the T-bill fund used as cash and as the risk-free rate) only in May 2007.
-Before then cash earns nothing and Sharpe ratios are measured against zero,
-which flatters them a little: T-bills paid 1-6% in those years.
+Before then its returns are modelled from the 3-month Treasury yield (see
+[Treasury yields](#treasury-yields)), so cash earns interest and Sharpe ratios
+are measured against T-bills over the whole history.
 
 Each run is saved under `data/runs/<run id>/`: `run.json` holds the parameters,
 the code commit, the data versions and the statistics. Parquet files hold the
 daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
+
+## Treasury yields
+
+The `rates` table holds the U.S. Treasury's daily par yield curve: what a
+Treasury of each maturity from one month to thirty years yielded at that day's
+closing prices, one row a day since 1990, in percent a year (`yield_3m`,
+`yield_2y`, `yield_10y` and so on). `cg update` refreshes it with everything
+else; `cg rates` prints the latest curve.
+
+It comes straight from the Treasury, which publishes it at about 3:30 pm Eastern
+each trading day, with a list of its files and a checksum for each. A refresh
+reads the list and downloads only files that changed (most days about 20 KB),
+checks each against its checksum, and refuses a file with yields outside 0-25%
+or one that ends before what is already held. No account or key is needed, and
+the figures are U.S. government work in the public domain.
+
+FRED, the St. Louis Fed's data service, republishes the same numbers and many
+more. Its API terms of use, as read in December 2026, don't allow storing or
+caching what the API serves, or using it in connection with developing or
+training machine-learning systems, and this system does both with its data. So
+nothing here uses FRED. The Federal Reserve Board's own download of these
+yields also works, but its page says that download is being retired in 2027.
+
+What the yields are used for:
+
+- **T-bills before 2007.** The T-bill fund (BIL) is the cash holding and the
+  risk-free rate, and it only began in May 2007. Before that its return is
+  modelled: each day earns the previous close's 3-month yield for the calendar
+  days since, less 0.14% a year. Checked against the real fund from 2007 to
+  2026, the 3-month yield alone runs 0.14% a year above it, which is the fund's
+  fee, and the two move together month by month (correlation 0.94). So from
+  1999 to 2007 cash in a backtest earns what T-bills paid (1-6% a year), the
+  ETF rotation's cash filter compares momentum with that rather than with
+  zero, and Sharpe ratios are measured against it.
+- **`carry`** (ETF rotation, off by default): adds to each bond fund's momentum
+  score a multiple of what it yields over T-bills, using the Treasury yield
+  nearest what the fund holds (TLT the 20-year, IEF the 7-year, LQD the
+  10-year). It favours bonds when long yields are well above short ones and
+  counts against them when the curve is inverted.
+- **`curve_filter`** (ETF rotation, off by default): while the 10-year yields
+  less than the 3-month, an inverted curve, stock funds are replaced by
+  T-bills.
+
+Both settings read the curve published on the signal date, which is out before
+the stock market closes. `cg sweep run etf-rotation --preset rates` tests them
+across 72 variants.
 
 ## Insider trades
 
@@ -248,13 +296,14 @@ large ones over the period, and costs took 1.6% a year.
 
 Published research ("Lazy Prices") finds that companies whose annual reports
 change a lot from one year to the next go on to underperform. The pilot tests
-that on the 823 companies that have been in the S&P 500 at some time since 2010,
-delisted ones included: about 12,000 annual reports.
+that on the 814 companies that have been in the S&P 500 at some time since 2010,
+delisted ones included: 11,777 annual reports from the 808 of them that filed any.
 
 ```
 cg filings status     # what is held and measured
 cg filings fetch      # download the reports not yet held (resumes; needs CG_SEC_CONTACT)
 cg filings measure    # compare each report with the same company's previous one
+cg filings embed      # on the GPU worker: what is new in each risk section, by meaning
 cg filings study      # did the companies that changed most do worse?
 ```
 
@@ -274,6 +323,37 @@ cg filings study      # did the companies that changed most do worse?
   was filed before that day and within the past year, and split into fifths by
   similarity. The study reports each fifth's next-month return against the
   average, and the gap between the most and least changed.
+- **By meaning.** Word counts miss a risk that is reworded and catch boilerplate
+  that is merely reshuffled. `cg filings embed`, run on the GPU worker, cuts each
+  risk section into passages, embeds them (all-MiniLM-L6-v2), and matches each
+  passage to its closest one in the previous year's report: `risk_new_share` is
+  the share of this year's passages with no close match (new risks), and
+  `risk_dropped_share` the share of last year's that disappeared. All 11,777
+  reports take 15 minutes; `cg filings measure` then folds the results in.
+
+What the pilot found (808 companies, 11,777 reports, 200 months from 2010 to
+2026, about 600 companies placed each month; returns are a year, against the
+average of all placed companies):
+
+| Measure | Most changed fifth | Least changed fifth | Gap | t |
+|---|---|---|---|---|
+| Risk section, word counts (`risk_cosine`) | -1.6% | +1.8% | 3.4% | 2.4 |
+| Risk section, share of new passages (`risk_new_share`) | -2.1% | +0.8% | 2.9% | 2.0 |
+| Risk section, words in common (`risk_jaccard`) | -1.4% | +0.6% | 2.0% | 1.3 |
+| Risk section, similarity by meaning (`risk_semantic`) | -1.5% | -0.3% | 1.2% | 0.9 |
+| Risk section, share of dropped passages (`risk_dropped_share`) | -0.4% | +0.2% | 0.6% | 0.6 |
+| Whole report, word counts | 0.0% | +0.1% | 0.1% | 0.1 |
+| Management discussion, word counts | +0.5% | -0.7% | -1.2% | -0.7 |
+
+The published finding shows up where the research said it would, in the risk
+section, and in the direction it said: companies that rewrote their risk factors
+or added new ones went on to lag those that left them alone by about 3% a year,
+and two measures built in different ways agree. Changes to the rest of the report, and risks quietly
+dropped, say nothing. It is not proof: seven measures were tried, so the best of
+them needed a t-statistic near 2.7 to be convincing on its own, and these are
+large companies, where the research found the effect weakest. It is enough to
+justify the full corpus (every company the models rank), where the test is the
+one every signal here faces: does it improve the models out of sample.
 
 ## Portfolio construction
 
@@ -549,7 +629,8 @@ updated in place whenever its instructions or tools change in
 | Command | What it does |
 |---|---|
 | `cg status` | Show tables, row counts, and last sync |
-| `cg update` | Reload tables Sharadar has republished, then validate |
+| `cg update` | Reload tables Sharadar has republished and the Treasury's yields, then validate |
+| `cg rates [--update] [--days N]` | The latest Treasury yield curve |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
 | `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, scheduled favourites |
@@ -562,7 +643,7 @@ updated in place whenever its instructions or tools change in
 | `cg sweep run` / `list` / `show` | Run a strategy under many settings; is it robust, and more than luck? |
 | `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
-| `cg filings status` / `fetch` / `measure` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
+| `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |
@@ -586,6 +667,11 @@ in a couple of minutes.
 - Full history: stock and SPY prices from 1997-12-31, `daily` from 1998-12,
   fundamentals from the 1990s. BIL starts 2007-05-30; most other ETFs in
   2000-2007.
+- `rates` is in percent a year, from 1990. Not every maturity has every day:
+  the 1-month starts in August 2001, the 30-year is missing from 2002 to 2006,
+  and the 6-week, 2-month and 4-month are recent. The `funds` table has BIL only
+  from its launch; the modelled history before it exists in backtests, not in
+  the table.
 - The Sharadar licence is for personal use.
 
 ## Development and deployment

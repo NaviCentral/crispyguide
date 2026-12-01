@@ -21,6 +21,7 @@ PRIMARY_KEYS = {
     "actions": ["date", "action", "ticker"],
     "insiders": ["ticker", "date", "formtype", "ownername", "rownum"],
     "sp500": ["date", "action", "ticker"],
+    "rates": ["date"],
 }
 SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
@@ -47,6 +48,21 @@ def write_table(lake, name, frame):
         "synced_at": datetime.now(timezone.utc).isoformat(),
     }
     store.write_manifest(lake, manifest)
+
+
+def rates_frame(dates=DATES, short=2.0, long=3.5, inverted_from=None, closed=()):
+    """Treasury yields, not part of the default lake: the 3-month at `short` percent
+    and longer maturities rising to `long` at 10 years and beyond. From the day
+    numbered `inverted_from` the short yields sit above the long ones. `closed` lists
+    day numbers the bond market was shut (no row)."""
+    frame = pd.DataFrame({"date": dates})
+    steps = {"yield_3m": 0.0, "yield_2y": 0.4, "yield_7y": 0.8, "yield_10y": 1.0,
+             "yield_20y": 1.0, "yield_30y": 1.0}
+    for column, share in steps.items():
+        frame[column] = short + share * (long - short)
+    if inverted_from is not None:
+        frame.loc[inverted_from:, "yield_3m"] = long + 1.0
+    return frame.drop(index=list(closed)).reset_index(drop=True)
 
 
 def price_frame(ticker, closes, dates=DATES, volume=1e6):

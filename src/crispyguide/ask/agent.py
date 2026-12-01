@@ -62,11 +62,19 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
 - metrics: one current snapshot per ticker (52-week high and low, moving averages,
   beta); it has no history, so don't backtest on it.
 - events: 8-K filing events by date. descriptions: what each indicator means.
+- rates: Treasury yields from the U.S. Treasury, one row per day since 1990, in
+  percent a year: yield_1m, yield_3m, yield_6m, yield_1y, yield_2y, yield_3y,
+  yield_5y, yield_7y, yield_10y, yield_20y, yield_30y (and yield_6w, yield_2m,
+  yield_4m for recent years). Some maturities have gaps (no 1-month before August
+  2001, no 30-year from 2002 to 2006). The yield curve is inverted when yield_10y is
+  below yield_3m. Not every lake has this table.
 History: stock and SPY prices from the end of 1997 (nearly 29 years, through the
 dot-com bust, 2008, 2020 and 2022), daily metrics from December 1998, fundamentals
-from the 1990s. Many ETFs start later; BIL, the T-bill fund used as cash and as the
-risk-free rate, starts in May 2007, so before then cash earns nothing in backtests.
-Check a fund's first price date before comparing over long periods.
+from the 1990s. Many ETFs start later; check a fund's first price date before
+comparing over long periods. BIL, the T-bill fund used as cash and as the risk-free
+rate, starts in May 2007: in backtests its returns before then are modelled from the
+3-month Treasury yield (when the lake has the rates table; otherwise cash earns
+nothing before then). The funds table itself has BIL only from 2007.
 
 SQL: write one SELECT per call. Aggregate, filter and LIMIT in SQL instead of
 fetching raw rows. A total return over a period is the ratio of closeadj at its

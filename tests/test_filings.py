@@ -271,6 +271,11 @@ def test_the_study_compares_fifths_of_companies(tmp_path):
     table = pd.DataFrame({"ticker": tickers, "filed": DATES[260],
                           "risk_cosine": [0.5 + k / 100 for k in range(30)]})
     result = study.study(data, table, "risk_cosine")
+    # A measure that rises with change sorts the other way round, so fifth 1 is
+    # still the most changed and the gap keeps its meaning.
+    flipped = study.study(data, table.assign(risk_new_share=1 - table["risk_cosine"]),
+                          "risk_new_share")
+    assert flipped["excess a year"].tolist() == pytest.approx(result["excess a year"].tolist())
     assert list(result["group"]) == ["1 (changed most)", "2", "3", "4", "5 (changed least)",
                                      "similar minus changed"]
     assert result["companies a month"].iloc[0] == 6 and result["months"].min() >= 3

@@ -18,6 +18,7 @@ import pandas as pd
 
 from ..ml import features
 from ..research.data import Dataset, rebalance_dates
+from .changes import HIGHER_IS_CHANGE
 
 FRESH_DAYS = 365  # a report counts until the next one is due
 FIFTHS = 5
@@ -47,7 +48,9 @@ def study(data: Dataset, changes: pd.DataFrame, measure: str = "risk_cosine") ->
         values = values.reindex(ahead.index)
         if len(values) < FIFTHS * 4:
             continue
-        fifth = pd.qcut(values.rank(method="first"), FIFTHS, labels=False) + 1
+        # Fifth 1 is always the most changed: the least similar, or the most new text.
+        order = -values if measure in HIGHER_IS_CHANGE else values
+        fifth = pd.qcut(order.rank(method="first"), FIFTHS, labels=False) + 1
         excess = ahead - ahead.mean()
         mean = excess.groupby(fifth).mean()
         rows.append({"date": date, "companies": len(values),

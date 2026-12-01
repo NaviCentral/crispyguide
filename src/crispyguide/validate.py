@@ -10,6 +10,7 @@ from . import store
 from .store import quote
 
 MAX_STALE_DAYS = 5  # covers a long holiday weekend
+RATES_RANGE = (0.0, 25.0)  # percent a year: outside it, a yield is a mistake
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,32 @@ def run(lake: Path) -> list[Check]:
             )
             checks.append(
                 Check(f"{name}: positive closes", bad == 0, "fail", f"{bad:,} rows with close <= 0")
+            )
+
+        if "rates" in tables:
+            latest, days, missing, low, high = con.execute(
+                "SELECT max(date), count(*), "
+                "count(*) FILTER (WHERE yield_3m IS NULL OR yield_10y IS NULL), "
+                "min(least(yield_3m, yield_10y)), max(greatest(yield_3m, yield_10y)) FROM rates"
+            ).fetchone()
+            age = (date.today() - latest).days if latest else None
+            checks.append(
+                Check(
+                    "rates: fresh",
+                    age is not None and age <= MAX_STALE_DAYS,
+                    "warn",
+                    f"latest Treasury yields {latest}" + (f", {age} days old" if age is not None
+                                                          else ""),
+                )
+            )
+            # The Treasury skipped the 3-month on a few days in December 2008; more
+            # than a handful missing means a file was misread.
+            sane = (missing <= 0.01 * days and low is not None
+                    and RATES_RANGE[0] <= low and high <= RATES_RANGE[1])
+            checks.append(
+                Check("rates: plausible yields", sane, "fail",
+                      f"3-month and 10-year yields run {low} to {high} percent; "
+                      f"{missing:,} of {days:,} days lack one")
             )
 
         if "tickers" in tables:

@@ -8,7 +8,8 @@ Conventions:
 - Costs are `cost_bps` of everything bought plus everything sold.
 - A holding that delists is kept as cash at its last price until the next rebalance.
 - The benchmark is SPY and the risk-free rate is BIL (1-3 month T-bills), both
-  bought at the close of the first trade date.
+  bought at the close of the first trade date. Before BIL existed (May 2007) its
+  returns are modelled from the 3-month Treasury yield (Dataset.cash_returns).
 """
 
 from __future__ import annotations

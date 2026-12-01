@@ -28,6 +28,12 @@ from .. import store
 STOCK_CATEGORIES = ("Domestic Common Stock", "Domestic Common Stock Primary Class")
 BENCHMARK = "SPY"
 RISK_FREE = "BIL"  # 1-3 month T-bill ETF: the cash proxy and the risk-free rate
+# Before that fund existed (May 2007), T-bills are modelled from the 3-month
+# Treasury yield less the fund's fee. Since 2007 the model has run 0.14% a year
+# above the fund, which is that fee: see Dataset.cash_returns.
+CASH_YIELD = "yield_3m"
+CASH_FEE = 0.0014  # a year
+RATES_STALE_DAYS = 5  # a yield older than this many days counts as missing
 STALE_PRICE_DAYS = 5  # a price older than this many trading days counts as missing
 FUNDAMENTALS_MAX_AGE_DAYS = 400  # ignore the latest filing when it is older than this
 ADV_WINDOW = 63  # trading days in the average dollar volume
@@ -205,15 +211,77 @@ class Dataset:
         return self._memo("stock_returns", lambda: to_returns(self.stock_prices()))
 
     def fund_prices(self, tickers: Iterable[str]) -> pd.DataFrame:
+        """Adjusted closes for funds: dates x tickers. The T-bill fund's history is
+        carried back before its launch from Treasury yields (see cash_returns)."""
         tickers = tuple(sorted(set(tickers)))
-        prices = self._cached(
-            ("fund_prices", tickers),
-            lambda: self._wide(
+
+        def load():
+            prices = self._wide(
                 "SELECT ticker, date, closeadj FROM funds WHERE list_contains($tickers, ticker)",
                 {"tickers": list(tickers)},
-            ),
-        )
-        return prices.reindex(columns=list(tickers))
+            )
+            if RISK_FREE in prices.columns:
+                prices[RISK_FREE] = self._with_cash_history(prices[RISK_FREE])
+            return prices
+
+        return self._cached(("fund_prices", tickers), load).reindex(columns=list(tickers))
+
+    def rates(self) -> pd.DataFrame | None:
+        """Treasury yields in percent a year (yield_3m ... yield_30y), on the trading
+        calendar, or None when the lake has no rates table. Each day's curve is
+        published before the stock market closes, so a row is what was known at that
+        close; on a day the bond market was shut it is the last curve published."""
+        if "rates" not in self.version:
+            return None
+
+        def load():
+            raw = self.query("SELECT * FROM rates ORDER BY date")
+            raw["date"] = as_dates(raw["date"])
+            raw = raw.set_index("date")
+            both = raw.reindex(raw.index.union(self.calendar)).ffill(limit=RATES_STALE_DAYS)
+            return both.reindex(self.calendar)
+
+        return self._cached("rates", load)
+
+    def cash_returns(self) -> pd.Series | None:
+        """What T-bills earned each trading day, modelled: the 3-month Treasury yield
+        at the previous close, for the calendar days since, less the T-bill fund's
+        fee. Missing where no yield was known; None without a rates table."""
+        rates = self.rates()
+        if rates is None:
+            return None
+        days = pd.Series(self.calendar, index=self.calendar).diff().dt.days
+        return (rates[CASH_YIELD].shift(1) / 100 - CASH_FEE) * days / 365
+
+    def cash_modelled_before(self) -> pd.Timestamp | None:
+        """The T-bill fund's first real price, when its history before that is
+        modelled from Treasury yields; None when nothing is modelled."""
+        if self.rates() is None:
+            return None
+        first = self.query("SELECT min(date) AS first FROM funds WHERE ticker = $t",
+                           {"t": RISK_FREE})["first"].iloc[0]
+        if pd.isna(first) or pd.Timestamp(first) <= self.calendar[0]:
+            return None
+        return pd.Timestamp(first)
+
+    def _with_cash_history(self, fund: pd.Series) -> pd.Series:
+        """The T-bill fund's prices, carried back from its first one by what T-bills
+        earned, as far as yields are known without a break."""
+        earned = self.cash_returns()
+        first = fund.first_valid_index()
+        if earned is None or first is None:
+            return fund
+        i = self.calendar.get_loc(first)
+        steps = earned.iloc[1 : i + 1].to_numpy()  # steps[j]: the return from day j to j + 1
+        unknown = np.flatnonzero(np.isnan(steps))
+        start = unknown[-1] + 1 if len(unknown) else 0
+        if start >= i:
+            return fund
+        # price[j] = price[i] / the growth from day j to day i
+        growth = np.cumprod((1 + steps[start:])[::-1])[::-1]
+        fund = fund.copy()
+        fund.iloc[start:i] = fund.iloc[i] / growth
+        return fund
 
     def prices(self, symbols: Iterable[str], column: str = "closeadj") -> pd.DataFrame:
         """Prices for any mix of stocks and funds: dates x symbols, on the calendar.

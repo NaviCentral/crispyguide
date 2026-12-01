@@ -6,7 +6,7 @@ import logging
 import zipfile
 from datetime import date, timedelta
 
-from . import store
+from . import rates, store
 from .config import Settings
 from .sharadar import TEST_KEY, Sharadar, SharadarError
 
@@ -63,6 +63,13 @@ def refresh_all(settings: Settings, *, force: bool = False) -> list[str]:
         except (SharadarError, OSError) as exc:
             log.error("%s: %s", table, exc)
             failed.append(table)
+    # Treasury yields come from the Treasury, not the vendor: one failing doesn't
+    # hold up the other.
+    try:
+        rates.refresh(settings)
+    except (rates.RatesError, OSError) as exc:
+        log.error("rates: %s", exc)
+        failed.append("rates")
     return failed
 
 

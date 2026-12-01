@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 
 import pandas as pd
 
-from .data import RISK_FREE, STALE_PRICE_DAYS, Dataset
+from .data import CASH_YIELD, RISK_FREE, STALE_PRICE_DAYS, Dataset
 
 MONTH = 21  # trading days
 
@@ -362,6 +362,13 @@ ETF_UNIVERSES = {
     "assets": ("SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", "TLT", "IEF", "LQD", "HYG", "GLD", "DBC"),
     "sectors": ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"),
 }
+# Bond funds, and the Treasury yield nearest what each holds: what a fund yields over
+# T-bills is what it earns if nothing else changes (its "carry"). The corporate fund
+# yields more than this, by a credit spread the Treasury curve doesn't show.
+BOND_YIELDS = {"TLT": "yield_20y", "IEF": "yield_7y", "LQD": "yield_10y"}
+# Funds that hold shares, which the curve filter steps away from.
+STOCK_FUNDS = frozenset({"SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", *ETF_UNIVERSES["sectors"]})
+CURVE = ("yield_10y", CASH_YIELD)  # inverted when the first yields less than the second
 
 
 @dataclass(frozen=True)
@@ -382,6 +389,18 @@ class EtfRotationParams:
         True,
         f"Hold the T-bill fund ({RISK_FREE}) in place of any pick whose momentum is below "
         f"{RISK_FREE}'s.",
+    )
+    carry: float = param(
+        0.0,
+        "Adds to each bond fund's score this multiple of what it yields over T-bills (0 = "
+        "off; 1 adds a year of the extra yield). Favours bonds when long yields are well "
+        "above short ones, and counts against them when the curve is inverted.",
+        step=0.5,
+    )
+    curve_filter: bool = param(
+        False,
+        "While the 10-year Treasury yields less than the 3-month (an inverted curve, which "
+        f"has come before recessions), hold T-bills ({RISK_FREE}) in place of any stock fund.",
     )
     rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly", "weekly"))
     cost_bps: float = param(5.0, "Trading cost per side in basis points of the amount traded.")
@@ -411,7 +430,11 @@ class EtfRotation:
         self.funds = ETF_UNIVERSES[self.params.universe]
         self.warmup = max(self.params.lookback_months) * MONTH
         returns = tuple(f"return_{m}m" for m in sorted(self.params.lookback_months))
-        self.display_columns = ("rank", "name", *returns, "score", "beats_cash")
+        self.uses_rates = bool(self.params.carry) or self.params.curve_filter
+        self.display_columns = (
+            "rank", "name", *returns, *(("carry",) if self.params.carry else ()), "score",
+            "beats_cash", *(("stand_aside",) if self.params.curve_filter else ()),
+        )
 
     def prices(self, data: Dataset) -> pd.DataFrame:
         return data.fund_prices([*self.funds, RISK_FREE])
@@ -419,6 +442,10 @@ class EtfRotation:
     def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
         prices = fill_prices(self.prices(data))
         names = data.names(prices.columns, "funds")
+        rates = data.rates() if self.uses_rates else None
+        if self.uses_rates and rates is None:
+            raise ValueError("carry and curve_filter need Treasury yields, and the lake has "
+                             "no rates table: run `cg rates --update`")
         tables = {}
         for date in dates:
             i = data.calendar.get_loc(date)
@@ -431,8 +458,16 @@ class EtfRotation:
                 }
             )
             returns["score"] = returns.mean(axis=1, skipna=False)
-            # Before the T-bill fund existed (mid-2007), cash earns nothing: a pick has
-            # to have positive momentum to beat it.
+            curve = rates.loc[date] if rates is not None else None
+            if self.params.carry:
+                # A yield that isn't known adds nothing, rather than dropping the fund.
+                over_cash = pd.Series({fund: curve[column] - curve[CASH_YIELD]
+                                       for fund, column in BOND_YIELDS.items()}) / 100
+                returns["carry"] = over_cash.reindex(returns.index)
+                returns["score"] += self.params.carry * returns["carry"].fillna(0.0)
+            # T-bills before the T-bill fund existed (mid-2007) come from Treasury
+            # yields. In a lake without those, cash earns nothing before then, and a
+            # pick has to have positive momentum to beat it.
             cash_score = returns.loc[RISK_FREE, "score"]
             if pd.isna(cash_score):
                 cash_score = 0.0
@@ -441,6 +476,9 @@ class EtfRotation:
                 continue
             table.insert(0, "name", names.reindex(table.index))
             table["beats_cash"] = table["score"] > cash_score
+            if self.params.curve_filter:
+                inverted = bool(curve[CURVE[0]] < curve[CURVE[1]])  # unknown counts as not
+                table["stand_aside"] = inverted & table.index.isin(STOCK_FUNDS)
             table["rank"] = table["score"].rank(ascending=False, method="first").astype(int)
             tables[date] = table.sort_values("rank")
         return tables
@@ -450,7 +488,9 @@ class EtfRotation:
         weight = 1.0 / self.params.top_n
         weights: dict[str, float] = {}
         for ticker, row in picks.iterrows():
-            held = RISK_FREE if self.params.cash_filter and not row["beats_cash"] else ticker
+            to_cash = (self.params.cash_filter and not row["beats_cash"]) or (
+                self.params.curve_filter and row["stand_aside"])
+            held = RISK_FREE if to_cash else ticker
             weights[held] = weights.get(held, 0.0) + weight
         # Fewer eligible funds than top_n: the empty slots are cash too.
         if len(picks) < self.params.top_n:
