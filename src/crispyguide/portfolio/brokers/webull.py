@@ -32,7 +32,10 @@ REGION = "us"
 # skipped types are counted in WebullConnector.skipped.
 NON_EQUITY = ("OPTION", "WARRANT", "RIGHT", "UNIT", "FUTURE", "CRYPTO", "BOND")
 SIDES = {"BUY": "buy", "SELL": "sell", "SHORT": "sell"}
-CALL_SPACING = 1.1  # seconds: positions, balance and order history allow 2 calls per 2 s
+# Seconds between calls. Webull documents 2 calls per 2 s for positions, balance
+# and order history, but answered 1.1 s spacing with 429 Too Many Requests.
+CALL_SPACING = 2.1
+RATE_LIMIT_BACKOFF = (2, 4, 8, 16, 30)  # seconds to wait before each retry after a 429
 HISTORY_WINDOW_DAYS = 7  # order history is asked for a week at a time
 APPROVE_HINT = ("Approve the request in the Webull app (Menu > Messages > OpenAPI "
                 "Notifications) within 5 minutes, then sync again.")
@@ -141,9 +144,10 @@ def _order_rows(page) -> tuple[list[dict], str | None]:
 class WebullConnector:
     broker = BROKER
 
-    def __init__(self, client, pause: float = CALL_SPACING):
+    def __init__(self, client, pause: float = CALL_SPACING, sleep=time.sleep):
         self._client = client
         self._pause = pause
+        self._sleep = sleep
         self._last_call = 0.0
         self.skipped: dict[str, int] = {}  # instrument types left out, by type
 
@@ -165,18 +169,31 @@ class WebullConnector:
         return cls(client)
 
     def _call(self, what: str, fn, *args, **kwargs):
-        wait = self._pause - (time.monotonic() - self._last_call)
-        if wait > 0:
-            time.sleep(wait)
-        try:
-            response = fn(*args, **kwargs)
-        except Exception as exc:  # the SDK raises its own exception types
-            raise BrokerError(f"Webull {what} failed: {exc}") from None
-        finally:
-            self._last_call = time.monotonic()
-        if getattr(response, "status_code", 200) != 200:
-            raise BrokerError(f"Webull {what} returned HTTP {response.status_code}")
-        return response.json() if hasattr(response, "json") else response
+        """One read request, spaced from the last and retried while rate limited."""
+        for backoff in (*RATE_LIMIT_BACKOFF, None):
+            wait = self._pause - (time.monotonic() - self._last_call)
+            if wait > 0:
+                self._sleep(wait)
+            try:
+                response = fn(*args, **kwargs)
+                status = getattr(response, "status_code", 200)
+                limited = status == 429
+            except Exception as exc:  # the SDK raises its own exception types
+                limited = "429" in str(exc) or "TOO_MANY_REQUESTS" in str(exc)
+                if not limited:
+                    raise BrokerError(f"Webull {what} failed: {exc}") from None
+            finally:
+                self._last_call = time.monotonic()
+            if limited:
+                if backoff is None:
+                    break
+                self._sleep(backoff)
+                continue
+            if status != 200:
+                raise BrokerError(f"Webull {what} returned HTTP {status}")
+            return response.json() if hasattr(response, "json") else response
+        raise BrokerError(f"Webull kept answering {what} requests with 'too many requests'; "
+                          "try again in a few minutes")
 
     def accounts(self) -> list[BrokerAccount]:
         rows = _rows(self._call("account list", self._client.account_v2.get_account_list),

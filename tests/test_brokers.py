@@ -115,6 +115,33 @@ def test_connector_reads_share_accounts_holdings_and_fills():
     assert all(call[0].endswith("Z") and "." in call[0] for call in c._client.history_calls)
 
 
+def test_rate_limited_requests_wait_and_retry():
+    class TooManyRequests(Exception):
+        pass
+
+    fake = FakeWebull(ORDERS)
+    real_history = fake.order_v3.list_order_history
+    refusals = {"left": 2}
+
+    def sometimes_refuse(*args, **kwargs):
+        if refusals["left"]:
+            refusals["left"] -= 1
+            raise TooManyRequests("HTTP Status: 429, Code: TOO_MANY_REQUESTS, Msg: Too many requests")
+        return real_history(*args, **kwargs)
+
+    fake.order_v3.list_order_history = sometimes_refuse
+    sleeps = []
+    c = webull.WebullConnector(fake, pause=0, sleep=sleeps.append)
+    account = c.accounts()[0]
+    fills = c.fills(account, datetime(2026, 9, 1, tzinfo=timezone.utc), NOW)
+    assert len(fills) == 3
+    assert sleeps[:2] == [2, 4]  # backed off twice, then carried on
+
+    refusals["left"] = 99
+    with pytest.raises(BrokerError, match="too many requests"):
+        c.fills(account, datetime(2026, 11, 1, tzinfo=timezone.utc), NOW)
+
+
 def test_snapshot_date_is_the_close_the_holdings_reflect():
     def at(local):
         return pd.Timestamp(local, tz="America/New_York").to_pydatetime()
