@@ -179,6 +179,48 @@ def test_fetching_keeps_each_report_once_and_resumes(tmp_path):
     assert done["reports"] == 30 and len(corpus.index(root)) == 30
     documents = [url for url, _ in sec.calls[before:] if "/Archives/" in url]
     assert len(documents) == 21 and len(set(documents)) == 21
+    # The three companies fetched a moment ago aren't asked about again.
+    assert len(sec.calls) - before == 21 + 7
+
+    # A run with nothing to do asks nothing; told to look again, it only lists.
+    before = len(sec.calls)
+    corpus.fetch(root, universe, client)
+    assert len(sec.calls) == before
+    corpus.fetch(root, universe, client, relist_days=0)
+    assert len(sec.calls) - before == 10 and len(corpus.index(root)) == 30
+
+
+def test_fetching_stops_when_the_sec_keeps_refusing(tmp_path):
+    data, universe, sec = lake_and_sec(tmp_path)
+    root = tmp_path / "filings"
+    client = edgar.Edgar(CONTACT, session=sec, sleep=lambda s: None)
+    corpus.fetch(root, universe, client, limit=2)
+    # From here the SEC refuses everything (as it does to a client it has blocked).
+    for url in list(sec.pages):
+        if "CIK0000001000" not in url and "CIK0000001001" not in url and "/1000/" not in url \
+                and "/1001/" not in url:
+            sec.pages[url] = Reply(403)
+    before = len(sec.calls)
+    with pytest.raises(edgar.EdgarError, match="stopped after 3 requests in a row"):
+        corpus.fetch(root, universe, client, relist_days=0, max_failures=3)
+    # Two companies still answer, then three refusals end the run: no more are tried.
+    assert len(sec.calls) - before == 2 + 3
+    assert len(corpus.index(root)) == 6  # and what was held is still there
+
+
+def test_the_full_universe_is_every_company_that_was_ever_big_enough(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    everyone = corpus.full_universe(data, since=str(DATES[0].date()), min_mcap=1.0)
+    assert len(everyone) == 40 and everyone.set_index("ticker").loc["S39", "cik"] == 1039
+    caps = data.query("SELECT ticker, max(marketcap) AS top FROM daily GROUP BY ticker")
+    floor = float(caps["top"].median())
+    big = corpus.full_universe(data, since=str(DATES[0].date()), min_mcap=floor)
+    assert set(big["ticker"]) == set(caps.loc[caps["top"] >= floor, "ticker"])
+    assert 0 < len(big) < 40
+    # Only days since the start count: nobody was that big in the last ten days.
+    late = corpus.full_universe(data, since=str(DATES[-10].date()),
+                                min_mcap=float(caps["top"].max()) * 1.01)
+    assert late.empty
 
 
 def test_a_rewritten_risk_section_scores_as_changed(tmp_path):

@@ -550,14 +550,19 @@ def cmd_filings(settings, args) -> int:
         return 0
     data = Dataset(settings.lake)
     if args.action == "fetch":
-        universe = corpus.pilot_universe(data)
+        if args.universe == "pilot":
+            universe = corpus.pilot_universe(data)
+            which = f"in the S&P 500 at some time since {corpus.PILOT_SINCE[:4]}"
+        else:
+            universe = corpus.full_universe(data)
+            which = (f"worth ${corpus.FULL_MIN_MCAP:,.0f}M or more at some time since "
+                     f"{corpus.REPORTS_SINCE[:4]}")
         try:
             client = edgar.Edgar(settings.sec_contact or "")
         except edgar.EdgarError as exc:
             raise ValueError(str(exc)) from None
-        print(f"{len(universe):,} companies in the S&P 500 at some time since "
-              f"{corpus.PILOT_SINCE[:4]}; annual reports since {corpus.REPORTS_SINCE[:4]}; "
-              f"into {root}")
+        print(f"{len(universe):,} companies {which}; annual reports since "
+              f"{corpus.REPORTS_SINCE[:4]}; into {root}", flush=True)
 
         def progress(n, total, reports, size):
             print(f"  {n:,} of {total:,} companies, {reports:,} reports held, "
@@ -848,8 +853,11 @@ def main(argv: list[str] | None = None) -> int:
                                        "how their wording changes, and test the signal")
     actions = p.add_subparsers(dest="action", required=True)
     actions.add_parser("status", help="what is held and measured")
-    a = actions.add_parser("fetch", help="download the pilot's reports not yet held "
-                                         "(needs CG_SEC_CONTACT)")
+    a = actions.add_parser("fetch", help="download the annual reports not yet held "
+                                         "(resumes; needs CG_SEC_CONTACT)")
+    a.add_argument("--universe", choices=("full", "pilot"), default="full",
+                   help="full: every company the models could rank (about 7,000). pilot: "
+                        "S&P 500 members since 2010 (about 800)")
     a.add_argument("--limit", type=int, metavar="N", help="only the first N companies")
     a = actions.add_parser("measure", help="compare each report with the year before")
     a.add_argument("--workers", type=int)

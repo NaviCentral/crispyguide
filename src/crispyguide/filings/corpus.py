@@ -22,13 +22,16 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..research.data import Dataset
+from ..research.data import STOCK_CATEGORIES, Dataset
 from . import changes as measures
 from . import text as texts
-from .edgar import ANNUAL, Edgar
+from .edgar import ANNUAL, Edgar, EdgarError
 
 PILOT_SINCE = "2010-01-01"  # companies in the S&P 500 at any time from here on
 REPORTS_SINCE = "2009-01-01"  # their annual reports from here: 2010's needs 2009's to compare
+FULL_MIN_MCAP = 300.0  # USD millions: the floor of the universe the models rank
+RELIST_DAYS = 5  # a company fetched in full this recently isn't asked about again
+MAX_FAILURES_IN_A_ROW = 10  # then the SEC is refusing us or down: stop, don't hammer it
 INDEX_COLUMNS = ["ticker", "cik", "accession", "form", "filed", "period", "document", "bytes"]
 
 
@@ -59,6 +62,26 @@ def pilot_universe(data: Dataset, since: str = PILOT_SINCE) -> pd.DataFrame:
     return found.drop_duplicates("cik")
 
 
+def full_universe(data: Dataset, since: str = REPORTS_SINCE,
+                  min_mcap: float = FULL_MIN_MCAP) -> pd.DataFrame:
+    """Every company the models could have ranked: ordinary US shares worth at least
+    `min_mcap` (USD millions) on some day since `since`, delisted ones included, with
+    the SEC's number for each: ticker, cik, name."""
+    found = data.query(
+        """
+        WITH big AS (SELECT DISTINCT ticker FROM daily
+                     WHERE marketcap >= $floor AND date >= $since)
+        SELECT t.ticker, CAST(regexp_extract(t.secfilings, 'CIK=(\\d+)', 1) AS BIGINT) AS cik,
+               t.name
+        FROM big JOIN tickers t ON t.ticker = big.ticker AND t."table" = 'stocks'
+        WHERE list_contains($categories, t.category) AND coalesce(t.exchange, '') <> 'OTC'
+          AND regexp_matches(t.secfilings, 'CIK=\\d+')
+        ORDER BY t.ticker
+        """, {"floor": float(min_mcap), "since": pd.Timestamp(since).date(),
+              "categories": list(STOCK_CATEGORIES)})
+    return found.drop_duplicates("cik")
+
+
 def index(root: Path) -> pd.DataFrame:
     file = root / "index.parquet"
     return pd.read_parquet(file) if file.exists() else pd.DataFrame(columns=INDEX_COLUMNS)
@@ -75,52 +98,85 @@ def raw_path(root: Path, cik: int, accession: str) -> Path:
 
 
 def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS_SINCE,
-          limit: int | None = None, progress=None) -> dict:
+          limit: int | None = None, progress=None, relist_days: int = RELIST_DAYS,
+          max_failures: int = MAX_FAILURES_IN_A_ROW) -> dict:
     """Download every annual report since `since` for the companies in `universe`
-    that isn't on disk yet. `limit` stops after that many companies (to try it out)."""
+    that isn't on disk yet. `limit` stops after that many companies (to try it out).
+
+    A company whose reports were all fetched in the past `relist_days` isn't asked
+    about again, so a run that was interrupted picks up where it stopped. If the
+    SEC fails `max_failures` requests running, the run stops instead of
+    asking thousands more times: what it has is kept."""
     root.mkdir(parents=True, exist_ok=True)
     rows = index(root)
     have = set(rows["accession"])
     done_file = root / "companies.json"
     listed = json.loads(done_file.read_text()) if done_file.exists() else {}
-    new, size, failed = [], 0, []
+    state = {"rows": rows, "new": [], "size": 0}
+    failed, in_a_row = [], 0
     todo = universe if limit is None else universe.head(limit)
+    started = pd.Timestamp.now(tz="UTC")
+
+    def save():  # keep what's done if it is interrupted
+        if state["new"]:
+            state["rows"] = pd.concat([state["rows"], pd.DataFrame(state["new"])],
+                                      ignore_index=True)
+            state["new"] = []
+            _save_index(root, state["rows"])
+        done_file.write_text(json.dumps(listed))
+
+    def trouble(what: str) -> None:
+        nonlocal in_a_row
+        failed.append(what)
+        in_a_row += 1
+        if in_a_row >= max_failures:
+            save()
+            raise EdgarError(f"stopped after {in_a_row} requests in a row failed, the last: "
+                             f"{what[:200]}. What was fetched is kept; run it again later.")
+
     for n, company in enumerate(todo.itertuples(), start=1):
-        try:
-            filings = edgar.filings(company.cik, ANNUAL, since)
-        except Exception as exc:  # one company's trouble shouldn't stop the rest
-            failed.append(f"{company.ticker}: {exc}")
-            continue
-        for f in filings:
-            if f.accession in have:
-                continue
-            path = raw_path(root, f.cik, f.accession)
-            if not path.exists():
-                try:
-                    body = edgar.document(f)
-                except Exception as exc:
-                    failed.append(f"{company.ticker} {f.accession}: {exc}")
+        seen = listed.get(str(company.cik))
+        fresh = seen is not None and (started - pd.Timestamp(seen)).days < relist_days
+        if not fresh:
+            try:
+                filings = edgar.filings(company.cik, ANNUAL, since)
+            except Exception as exc:  # one company's trouble shouldn't stop the rest
+                trouble(f"{company.ticker}: {exc}")
+                filings = None
+            complete = filings is not None
+            for f in filings or []:
+                if f.accession in have:
                     continue
-                path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = path.with_suffix(".tmp")
-                with gzip.open(tmp, "wb", compresslevel=6) as out:
-                    out.write(body)
-                os.replace(tmp, path)
-            have.add(f.accession)
-            size += path.stat().st_size
-            new.append({"ticker": company.ticker, "cik": f.cik, "accession": f.accession,
-                        "form": f.form, "filed": f.filed, "period": f.period,
-                        "document": f.document, "bytes": path.stat().st_size})
-        listed[str(company.cik)] = pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds")
-        if n % 25 == 0 or n == len(todo):  # keep what's done if it is interrupted
-            if new:
-                rows = pd.concat([rows, pd.DataFrame(new)], ignore_index=True)
-                new = []
-                _save_index(root, rows)
-            done_file.write_text(json.dumps(listed))
+                path = raw_path(root, f.cik, f.accession)
+                if not path.exists():
+                    try:
+                        body = edgar.document(f)
+                    except Exception as exc:
+                        trouble(f"{company.ticker} {f.accession}: {exc}")
+                        complete = False
+                        continue
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    tmp = path.with_suffix(".tmp")
+                    with gzip.open(tmp, "wb", compresslevel=6) as out:
+                        out.write(body)
+                    os.replace(tmp, path)
+                in_a_row = 0
+                have.add(f.accession)
+                state["size"] += path.stat().st_size
+                state["new"].append(
+                    {"ticker": company.ticker, "cik": f.cik, "accession": f.accession,
+                     "form": f.form, "filed": f.filed, "period": f.period,
+                     "document": f.document, "bytes": path.stat().st_size})
+            if complete:
+                in_a_row = 0
+                listed[str(company.cik)] = pd.Timestamp.now(tz="UTC").isoformat(
+                    timespec="seconds")
+        if n % 25 == 0 or n == len(todo):
+            save()
             if progress:
-                progress(n, len(todo), len(rows), size)
-    return {"companies": len(todo), "reports": len(rows), "new_bytes": size, "failed": failed}
+                progress(n, len(todo), len(state["rows"]), state["size"])
+    return {"companies": len(todo), "reports": len(state["rows"]), "new_bytes": state["size"],
+            "failed": failed}
 
 
 def _parts_path(root: Path, cik: int, accession: str) -> Path:
