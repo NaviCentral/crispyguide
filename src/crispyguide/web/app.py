@@ -7,6 +7,7 @@ import pandas as pd
 import streamlit as st
 
 from crispyguide import config, store, validate
+from crispyguide.web import research_views
 
 st.set_page_config(page_title="crispyguide", layout="wide")
 settings = config.load()
@@ -20,7 +21,28 @@ if any(meta["source"] == "sample" for meta in tables.values()):
     st.info("Showing Sharadar's free sample data (AAPL and SPY only).")
 
 con = store.connect(settings.lake, sandbox=True)
-health_tab, ticker_tab, sql_tab = st.tabs(["Data health", "Ticker", "SQL"])
+strategy = research_views.strategy_sidebar()
+screener_tab, backtest_tab, ticker_tab, sql_tab, health_tab = st.tabs(
+    ["Screener", "Backtest", "Ticker", "SQL", "Data health"]
+)
+
+try:
+    data = research_views.dataset(settings.lake)
+    research_error = None
+except ValueError as exc:
+    data, research_error = None, str(exc)
+
+for tab, view in ((screener_tab, research_views.screener_tab),
+                  (backtest_tab, research_views.backtest_tab)):
+    with tab:
+        if research_error:
+            st.error(research_error)
+        elif strategy is None:
+            st.info("Fix the strategy parameters in the sidebar.")
+        elif view is research_views.backtest_tab:
+            view(strategy, data, settings)
+        else:
+            view(strategy, data)
 
 with health_tab:
     st.subheader("Tables")

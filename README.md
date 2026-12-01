@@ -3,8 +3,10 @@
 A personal quantitative analysis system for US equities and ETFs, for investing
 and medium-term trading. It is analysis only: trades are placed by hand.
 
-Phase 1, in this repo now, is the data foundation: nightly ingestion from
-Sharadar, a local data lake, health checks, and a small web interface.
+Phase 1 is the data foundation: nightly ingestion from Sharadar, a local data
+lake, health checks, and a small web interface. Phase 2 adds research: two
+example strategies, a screener, a backtester and a log of every backtest run
+(see [Research](#research)).
 
 ## How it fits together
 
@@ -94,6 +96,59 @@ cd ~/crispyguide
 
 Keep the lake inside the Linux filesystem (the default, `~/crispyguide/data`);
 reading it through `/mnt/c` is much slower.
+
+## Research
+
+The web UI's **Screener** tab ranks the universe as of the latest close: what to
+trade next. The **Backtest** tab runs a strategy over history, saves the run, and
+compares saved runs. Pick the strategy and its parameters in the sidebar. The
+same things work from the command line:
+
+```
+cg strategies                                    # strategies and their parameters
+cg screen stock-factors
+cg backtest etf-rotation --set universe=sectors --set top_n=2
+cg runs
+```
+
+Two example strategies:
+
+- **`stock-factors`**: US common stocks ranked on an equal mix of momentum
+  (12-month return skipping the last month), value (EBIT / EV and book / market)
+  and quality (gross profit / assets). Holds the top 20, equally weighted,
+  rebalanced monthly. A holding is kept while it ranks 40th or better, to cut
+  turnover. Eligible: price at least $5, market cap at least $300M, average daily
+  dollar volume at least $2M. Banks, insurers and REITs are excluded by default.
+- **`etf-rotation`**: holds the three funds with the strongest average 3, 6 and
+  12-month total return. The default list covers US large, tech and small caps,
+  developed and emerging markets, REITs, Treasuries, credit, gold and
+  commodities. A pick that isn't beating T-bills (BIL) is held as T-bills
+  instead.
+
+How the backtester avoids flattering itself:
+
+- Signals use closing prices on the signal date. Trades fill at the next day's close.
+- Fundamentals are the as-reported trailing twelve months (`ART`), used only
+  once the filing date has passed. A test rewrites everything after a signal
+  date and checks that the ranking doesn't change.
+- Delisted companies stay in the universe while they traded. A holding that
+  delists is held as cash at its last price until the next rebalance, which
+  slightly flatters results for bankruptcies.
+- Costs are charged on everything bought and sold (10 bps per side for stocks,
+  5 for ETFs by default). Turnover and costs are in the statistics.
+- The benchmark is SPY. Sharpe ratios are measured against BIL.
+
+Caveats: sector and exchange come from the current `tickers` table, not as they
+were at the time. With the 5-year tier, a 12-month lookback leaves about 4 years
+and 50 monthly rebalances, mostly in one market regime. That's enough to develop
+strategies, not to trust them. Upgrade to full history before acting on results.
+
+Each run is saved under `data/runs/<run id>/`: `run.json` holds the parameters,
+the code commit, the data versions and the statistics. Parquet files hold the
+daily returns, rebalances, holdings and quintile analysis. A strategy is a class
+in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
+methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
+
 ## Commands
 
 | Command | What it does |
@@ -105,6 +160,10 @@ reading it through `/mnt/c` is much slower.
 | `cg schedule --at HH:MM` | Run `update` daily |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
+| `cg strategies` | List strategies and their parameters |
+| `cg screen NAME` | Rank the universe on the latest close |
+| `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
+| `cg runs` | List saved backtests |
 | `cg web` | Start the web interface |
 | `cg jupyter` | Start JupyterLab (needs `JUPYTER_TOKEN`) |
 

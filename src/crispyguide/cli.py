@@ -90,6 +90,118 @@ def cmd_mirror(settings, args) -> int:
     return 0
 
 
+def _strategy(args):
+    from .research import strategies
+
+    overrides = {}
+    for pair in args.set:
+        name, sep, value = pair.partition("=")
+        if not sep:
+            raise ValueError(f"--set needs NAME=VALUE, not {pair!r}")
+        overrides[name.strip()] = value.strip()
+    return strategies.make(args.strategy, overrides)
+
+
+def _research_command(fn):
+    """Report bad parameters or impossible date ranges as one line, not a traceback."""
+
+    @functools.wraps(fn)
+    def wrapper(settings, args) -> int:
+        try:
+            return fn(settings, args)
+        except ValueError as exc:
+            log.error("%s", exc)
+            return 2
+
+    return wrapper
+
+
+def cmd_strategies(settings, args) -> int:
+    import textwrap
+    from dataclasses import fields
+
+    from .research import strategies
+
+    for name, (cls, params_cls) in strategies.STRATEGIES.items():
+        print(f"{name}: {cls.title}")
+        print(textwrap.fill(cls.description, 88, initial_indent="  ", subsequent_indent="  "))
+        print("  parameters (change with --set name=value):")
+        for f in fields(params_cls):
+            default = ",".join(map(str, f.default)) if isinstance(f.default, tuple) else f.default
+            print(f"    {f.name} = {default}")
+            print(textwrap.fill(f.metadata["help"], 88, initial_indent=" " * 8,
+                                subsequent_indent=" " * 8))
+        print()
+    return 0
+
+
+@_research_command
+def cmd_backtest(settings, args) -> int:
+    from .research import backtest, runs
+    from .research.data import Dataset
+
+    strategy = _strategy(args)
+    data = Dataset(settings.lake)
+    result = backtest.run(strategy, data, start=args.start, end=args.end)
+    run_id = runs.save(result, settings.data_dir, data.version)
+    daily = result.daily
+    print(
+        f"{strategy.title}: {daily.index[0].date()} to {daily.index[-1].date()}, "
+        f"{len(result.rebalances)} rebalances\n"
+    )
+    print(f"{'':<22}{'strategy':>10}{'SPY':>10}")
+    for metric, row in result.stats.iterrows():
+        cells = (backtest.format_metric(metric, row[c]) for c in ("strategy", "benchmark"))
+        print(f"{metric:<22}" + "".join(f"{c:>10}" for c in cells))
+    if result.quantile_summary is not None:
+        print("\nWhole universe by score quintile (5 = best), equal weight, before costs:")
+        for q, row in result.quantile_summary.iterrows():
+            print(f"  {q:<10}{row['annualised return']:>8.1%} a year")
+        print("\nInformation coefficient (rank correlation with next period's return):")
+        for factor, row in result.ic_summary.iterrows():
+            print(f"  {factor:<16}mean {row['mean IC']:+.3f}  t-stat {row['t-stat']:+.2f}")
+    print(f"\nsaved as run {run_id}")
+    return 0
+
+
+@_research_command
+def cmd_screen(settings, args) -> int:
+    from .research import backtest
+    from .research.data import Dataset
+
+    strategy = _strategy(args)
+    date, table, weights = backtest.screen(strategy, Dataset(settings.lake))
+    print(f"{strategy.title} as of the close on {date.date()}: {len(table)} eligible\n")
+    columns = [c for c in strategy.display_columns if c in table.columns and c != "rank"]
+    with_weights = table.assign(target=weights.reindex(table.index))
+    print(with_weights.head(args.rows)[["rank", "target", *columns]].to_string(
+        float_format=lambda x: f"{x:,.3f}", na_rep=""))
+    extra = weights.drop(table.index, errors="ignore")
+    for ticker, weight in extra.items():
+        print(f"\n{ticker} (cash) target weight {weight:.1%}")
+    return 0
+
+
+def cmd_runs(settings, args) -> int:
+    from .research import runs
+
+    saved = runs.list_runs(settings.data_dir)
+    if not saved:
+        print("no saved runs yet; try `cg backtest etf-rotation`")
+    for meta in saved[: args.limit]:
+        stats = meta["stats"]
+
+        def pair(metric, fmt):
+            row = stats[metric]
+            return f"{format(row['strategy'], fmt)} (SPY {format(row['benchmark'], fmt)})"
+
+        print(
+            f"{meta['id']}  {meta['start']} to {meta['end']}  CAGR {pair('CAGR', '.1%')}  "
+            f"Sharpe {pair('Sharpe ratio', '.2f')}  code {meta['code']}"
+        )
+    return 0
+
+
 def _run_python_module(argv: list[str]) -> int:
     """Run `python -m ...`, replacing this process where the OS supports it.
 
@@ -165,6 +277,29 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("mirror", help="copy the lake from a server running serve-lake")
     p.add_argument("url", help="for example http://haruhi.home.arpa:8502")
     p.set_defaults(fn=cmd_mirror)
+
+    sub.add_parser("strategies", help="list strategies and their parameters").set_defaults(
+        fn=cmd_strategies
+    )
+
+    p = sub.add_parser("backtest", help="backtest a strategy and save the run")
+    p.add_argument("strategy", help="for example stock-factors or etf-rotation")
+    p.add_argument("--start", metavar="YYYY-MM-DD", help="first signal date (default: earliest)")
+    p.add_argument("--end", metavar="YYYY-MM-DD", help="last day simulated (default: latest)")
+    p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                   help="override a parameter, for example --set top_n=30 (repeatable)")
+    p.set_defaults(fn=cmd_backtest)
+
+    p = sub.add_parser("screen", help="rank the universe on the latest date: what to trade next")
+    p.add_argument("strategy", help="for example stock-factors or etf-rotation")
+    p.add_argument("--rows", type=int, default=30, help="rows to show (default 30)")
+    p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE",
+                   help="override a parameter (repeatable)")
+    p.set_defaults(fn=cmd_screen)
+
+    p = sub.add_parser("runs", help="list saved backtests, newest first")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_runs)
 
     p = sub.add_parser("web", help="start the web interface")
     p.add_argument("--host", default="127.0.0.1")

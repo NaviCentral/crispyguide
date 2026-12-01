@@ -1,0 +1,189 @@
+"""Point-in-time access to the lake.
+
+Everything here answers "what was known at the close on date D":
+
+- Prices are adjusted closes (`closeadj`, which includes dividends and spinoffs),
+  so returns computed from them are total returns.
+- Delisted companies stay in the data. Their prices simply stop.
+- Fundamentals are the as-reported trailing twelve months (dimension ART) and are
+  matched on filing date, so a quarter only counts once it was public.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterable, Sequence
+from contextlib import closing
+from pathlib import Path
+
+import pandas as pd
+
+from .. import store
+
+# Ordinary US-listed common stock. Secondary share classes (GOOG next to GOOGL)
+# are left out so a strategy can't hold the same company twice.
+STOCK_CATEGORIES = ("Domestic Common Stock", "Domestic Common Stock Primary Class")
+BENCHMARK = "SPY"
+RISK_FREE = "BIL"  # 1-3 month T-bill ETF: the cash proxy and the risk-free rate
+STALE_PRICE_DAYS = 5  # a price older than this many trading days counts as missing
+FUNDAMENTALS_MAX_AGE_DAYS = 400  # ignore the latest filing when it is older than this
+ADV_WINDOW = 63  # trading days in the average dollar volume
+
+
+def as_dates(values) -> pd.DatetimeIndex:
+    """Normalise dates from DuckDB, pandas or strings to one resolution."""
+    return pd.DatetimeIndex(pd.to_datetime(values)).as_unit("ns")
+
+
+def data_version(lake: Path) -> dict[str, str]:
+    """The vendor version of every table, recorded with each backtest."""
+    tables = store.read_manifest(lake)["tables"]
+    return {name: meta["version"] for name, meta in sorted(tables.items())}
+
+
+def to_returns(prices: pd.DataFrame) -> pd.DataFrame:
+    """Daily returns from a wide price panel.
+
+    A missing price gives a return of zero. After a delisting that means the
+    position is held as cash at the last traded price; across a trading halt the
+    whole move lands on the first day prices resume.
+    """
+    return (prices / prices.ffill().shift(1) - 1).fillna(0.0)
+
+
+def rebalance_dates(calendar: pd.DatetimeIndex, frequency: str) -> pd.DatetimeIndex:
+    """The last trading day of each month or week in the calendar."""
+    periods = {"monthly": "M", "weekly": "W"}
+    if frequency not in periods:
+        raise ValueError(f"rebalance must be one of {', '.join(periods)}, not {frequency!r}")
+    last = pd.Series(calendar, index=calendar).groupby(calendar.to_period(periods[frequency])).max()
+    return as_dates(last.to_numpy())
+
+
+class Dataset:
+    """Read-only view of the lake for research. Loads lazily and caches what it loads.
+
+    One instance can be shared between threads (the web app does this).
+    """
+
+    def __init__(self, lake: Path):
+        self.lake = lake
+        self.version = data_version(lake)
+        self._lock = threading.Lock()
+        self._cache: dict[object, pd.DataFrame] = {}
+        self.calendar = self._load_calendar()
+
+    def query(self, sql: str, params: dict | None = None) -> pd.DataFrame:
+        with closing(store.connect(self.lake, sandbox=True)) as con:
+            return con.execute(sql, params or {}).df()
+
+    def _cached(self, key, load):
+        with self._lock:
+            if key not in self._cache:
+                self._cache[key] = load()
+            return self._cache[key]
+
+    def _load_calendar(self) -> pd.DatetimeIndex:
+        if "funds" not in self.version:
+            raise ValueError("the lake has no funds table, which the calendar and benchmark need")
+        dates = self.query(
+            "SELECT DISTINCT date FROM funds WHERE ticker = $t ORDER BY date", {"t": BENCHMARK}
+        )
+        if dates.empty:
+            raise ValueError(f"no {BENCHMARK} prices in the lake; it sets the trading calendar")
+        return as_dates(dates["date"])
+
+    def _wide(self, sql: str, params: dict, column: str = "closeadj") -> pd.DataFrame:
+        long = self.query(sql, params)
+        long["date"] = as_dates(long["date"])
+        wide = long.pivot(index="date", columns="ticker", values=column)
+        wide.columns.name = None
+        return wide.reindex(self.calendar)
+
+    def stock_prices(self) -> pd.DataFrame:
+        """Adjusted closes for every candidate stock, live or delisted: dates x tickers."""
+        return self._cached(
+            "stock_prices",
+            lambda: self._wide(
+                """
+                SELECT s.ticker, s.date, s.closeadj FROM stocks s
+                JOIN tickers t ON t.ticker = s.ticker AND t."table" = 'stocks'
+                WHERE list_contains($categories, t.category)
+                  AND coalesce(t.exchange, '') <> 'OTC'
+                """,
+                {"categories": list(STOCK_CATEGORIES)},
+            ),
+        )
+
+    def fund_prices(self, tickers: Iterable[str]) -> pd.DataFrame:
+        tickers = tuple(sorted(set(tickers)))
+        prices = self._cached(
+            ("fund_prices", tickers),
+            lambda: self._wide(
+                "SELECT ticker, date, closeadj FROM funds WHERE list_contains($tickers, ticker)",
+                {"tickers": list(tickers)},
+            ),
+        )
+        return prices.reindex(columns=list(tickers))
+
+    def names(self, tickers: Iterable[str], table: str) -> pd.Series:
+        names = self.query(
+            'SELECT ticker, name FROM tickers WHERE "table" = $table '
+            "AND list_contains($tickers, ticker)",
+            {"table": table, "tickers": sorted(set(tickers))},
+        )
+        return names.set_index("ticker")["name"]
+
+    def stock_snapshot(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """One row per candidate stock trading on each date, with what was known then.
+
+        Columns: date, ticker, name, sector, industry, price (unadjusted close),
+        adv (average daily dollar volume over the last 63 sessions), adv_days,
+        marketcap (USD millions), and from the latest trailing-twelve-month filing
+        made on or before the date: filed, ebit, debt, cashneq, equity, gp, assets.
+        """
+        if not len(dates):
+            return pd.DataFrame()
+        snap = self.query(
+            f"""
+            WITH rd AS (SELECT CAST(unnest($dates) AS DATE) AS asof),
+            cand AS (
+                SELECT ticker, name, sector, industry FROM tickers
+                WHERE "table" = 'stocks' AND list_contains($categories, category)
+                  AND coalesce(exchange, '') <> 'OTC'
+            ),
+            px AS (
+                SELECT s.ticker, s.date, s.closeunadj,
+                       avg(s.close * s.volume) OVER w AS adv,
+                       count(*) OVER w AS adv_days
+                FROM stocks s SEMI JOIN cand ON s.ticker = cand.ticker
+                WINDOW w AS (PARTITION BY s.ticker ORDER BY s.date
+                             ROWS BETWEEN {ADV_WINDOW - 1} PRECEDING AND CURRENT ROW)
+            ),
+            fund AS (
+                SELECT rd.asof, f.ticker, f.date AS filed, f.ebit, f.debt, f.cashneq,
+                       f.equity, f.gp, f.assets
+                FROM rd JOIN fundamentals f
+                  ON f.dimension = 'ART' AND f.date <= rd.asof
+                 AND f.date > rd.asof - INTERVAL {FUNDAMENTALS_MAX_AGE_DAYS} DAY
+                QUALIFY row_number() OVER (
+                    PARTITION BY rd.asof, f.ticker ORDER BY f.calendardate DESC, f.date DESC) = 1
+            )
+            SELECT px.date, px.ticker, cand.name, cand.sector, cand.industry,
+                   px.closeunadj AS price, px.adv, px.adv_days, d.marketcap,
+                   fund.filed, fund.ebit, fund.debt, fund.cashneq, fund.equity,
+                   fund.gp, fund.assets
+            FROM px
+            JOIN rd ON px.date = rd.asof
+            JOIN cand ON cand.ticker = px.ticker
+            LEFT JOIN daily d ON d.ticker = px.ticker AND d.date = px.date
+            LEFT JOIN fund ON fund.ticker = px.ticker AND fund.asof = px.date
+            ORDER BY px.date, px.ticker
+            """,
+            {
+                "dates": [pd.Timestamp(d).date() for d in dates],
+                "categories": list(STOCK_CATEGORIES),
+            },
+        )
+        snap["date"] = as_dates(snap["date"])
+        return snap

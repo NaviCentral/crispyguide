@@ -1,0 +1,339 @@
+"""Strategies: how to rank a universe on a date, and which positions to hold.
+
+A strategy has three parts the backtester and the screener use:
+
+- `rank(data, dates)`: for each signal date, a table of the eligible universe
+  ranked best first (column `rank`), built only from data public on that date.
+- `select(table, previous)`: target weights, given the ranked table and the
+  tickers held before.
+- `prices(data)`: adjusted closes for everything it may hold.
+
+Parameters live in a frozen dataclass so runs can record them, the command line
+can override them (`--set name=value`) and the web UI can build a form.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field, fields, replace
+
+import pandas as pd
+
+from .data import RISK_FREE, STALE_PRICE_DAYS, Dataset
+
+MONTH = 21  # trading days
+
+SECTORS = (
+    "Basic Materials",
+    "Communication Services",
+    "Consumer Cyclical",
+    "Consumer Defensive",
+    "Energy",
+    "Financial Services",
+    "Healthcare",
+    "Industrials",
+    "Real Estate",
+    "Technology",
+    "Utilities",
+)
+
+
+def param(default, help: str, **extra):
+    return field(default=default, metadata={"help": help, **extra})
+
+
+def _coerce(value: str, like):
+    if isinstance(like, bool):
+        if value.lower() in {"1", "true", "yes", "on"}:
+            return True
+        if value.lower() in {"0", "false", "no", "off"}:
+            return False
+        raise ValueError(f"expected true or false, not {value!r}")
+    if isinstance(like, tuple):
+        item = like[0] if like else ""
+        return tuple(_coerce(v.strip(), item) for v in value.split(",") if v.strip())
+    return type(like)(value)
+
+
+def with_overrides(params, overrides: dict[str, str]):
+    """Return params with text overrides applied, as given on the command line."""
+    known = {f.name: f for f in fields(params)}
+    changes = {}
+    for name, text in overrides.items():
+        if name not in known:
+            raise ValueError(f"unknown parameter {name!r}; known: {', '.join(known)}")
+        default = getattr(params, name)
+        try:
+            changes[name] = _coerce(text, default)
+        except ValueError:
+            kind = "true or false" if isinstance(default, bool) else type(default).__name__
+            if isinstance(default, tuple):
+                kind = "a comma-separated list"
+            raise ValueError(f"{name} must be {kind}, not {text!r}") from None
+    return validate(replace(params, **changes))
+
+
+def validate(params):
+    for f in fields(params):
+        value = getattr(params, f.name)
+        choices = f.metadata.get("choices")
+        values = value if isinstance(value, tuple) else (value,)
+        if choices and any(v not in choices for v in values):
+            raise ValueError(f"{f.name} must be from {choices}, not {value!r}")
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 0:
+            raise ValueError(f"{f.name} cannot be negative")
+    return params
+
+
+def pct_rank(values: pd.Series, groups: pd.Series | None = None) -> pd.Series:
+    """Percentile rank, 1.0 = highest. Optionally within groups (sectors)."""
+    if groups is None:
+        return values.rank(pct=True)
+    return values.groupby(groups).rank(pct=True)
+
+
+def fill_prices(prices: pd.DataFrame) -> pd.DataFrame:
+    """Carry prices forward over short gaps. Prices staler than STALE_PRICE_DAYS
+    count as missing, so a stock that stopped trading has no momentum. Forward
+    filling only looks backwards, so filling the whole panel once is safe."""
+    return prices.ffill(limit=STALE_PRICE_DAYS)
+
+
+def trailing_return(filled: pd.DataFrame, i: int, start_back: int, end_back: int = 0) -> pd.Series:
+    """Return from `start_back` to `end_back` trading days before row i, per column,
+    from a panel prepared by fill_prices."""
+    if i - start_back < 0:
+        return pd.Series(float("nan"), index=filled.columns)
+    return filled.iloc[i - end_back] / filled.iloc[i - start_back] - 1
+
+
+# ---------------------------------------------------------------- stock factors
+
+
+@dataclass(frozen=True)
+class StockFactorParams:
+    top_n: int = param(20, "Number of stocks held, equally weighted.")
+    keep_rank: int = param(
+        40,
+        "Keep a holding while its rank is this or better, even if it has dropped out of "
+        "the top. Cuts turnover; set it equal to top_n to turn it off.",
+    )
+    rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly", "weekly"))
+    cost_bps: float = param(
+        10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
+    )
+    min_price: float = param(5.0, "Minimum share price, USD.")
+    min_mcap: float = param(300.0, "Minimum market capitalisation, USD millions.", step=50.0)
+    min_adv: float = param(
+        2.0, "Minimum average daily dollar volume over 3 months, USD millions.", step=0.5
+    )
+    exclude_sectors: tuple[str, ...] = param(
+        ("Financial Services", "Real Estate"),
+        "Sectors left out. Banks, insurers and REITs have no comparable gross profit or EV.",
+        choices=SECTORS,
+    )
+    momentum_weight: float = param(1.0, "Weight of momentum in the composite score.", step=0.25)
+    value_weight: float = param(1.0, "Weight of value in the composite score.", step=0.25)
+    quality_weight: float = param(1.0, "Weight of quality in the composite score.", step=0.25)
+    sector_neutral: bool = param(False, "Rank each factor within its sector instead of overall.")
+
+
+class StockFactors:
+    name = "stock-factors"
+    title = "Stock factors"
+    description = (
+        "US common stocks ranked on an equal mix of three factors, holding the top N "
+        "equally weighted. Momentum: total return over the past 12 months, skipping the "
+        "most recent month. Value: average rank of EBIT / enterprise value and book / "
+        "market. Quality: gross profit / total assets. Fundamentals are the trailing "
+        "twelve months as reported, from the latest filing public on the signal date."
+    )
+    warmup = 12 * MONTH
+    factor_columns = ("momentum_rank", "value_rank", "quality_rank", "score")
+    display_columns = (
+        "rank", "name", "sector", "price", "marketcap", "momentum", "earnings_yield",
+        "book_to_market", "gross_profitability", "momentum_rank", "value_rank",
+        "quality_rank", "score",
+    )
+
+    def __init__(self, params: StockFactorParams | None = None):
+        self.params = validate(params or StockFactorParams())
+        p = self.params
+        if p.momentum_weight + p.value_weight + p.quality_weight <= 0:
+            raise ValueError("at least one factor weight must be positive")
+        if p.top_n < 1 or p.keep_rank < p.top_n:
+            raise ValueError("top_n must be at least 1 and keep_rank at least top_n")
+
+    def prices(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_prices()
+
+    def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
+        p = self.params
+        prices = fill_prices(data.stock_prices())
+        snapshot = data.stock_snapshot(dates)
+        tables = {}
+        for date, s in snapshot.groupby("date"):
+            i = data.calendar.get_loc(date)
+            if i < self.warmup:
+                continue
+            s = s.set_index("ticker")
+            s = s[
+                (s["price"] >= p.min_price)
+                & (s["marketcap"] >= p.min_mcap)
+                & (s["adv"] >= p.min_adv * 1e6)
+                & (s["adv_days"] >= 50)
+                & s["sector"].notna()
+                & ~s["sector"].isin(p.exclude_sectors)
+            ].copy()
+
+            s["momentum"] = trailing_return(prices, i, 12 * MONTH, MONTH).reindex(s.index)
+            mcap = s["marketcap"] * 1e6
+            ev = mcap + s["debt"].fillna(0) - s["cashneq"].fillna(0)
+            s["earnings_yield"] = (s["ebit"] / ev).where(ev > 0)
+            s["book_to_market"] = s["equity"] / mcap
+            s["gross_profitability"] = (s["gp"] / s["assets"]).where(s["assets"] > 0)
+
+            has_value = s["earnings_yield"].notna() | s["book_to_market"].notna()
+            s = s[s["momentum"].notna() & has_value & s["gross_profitability"].notna()]
+            if s.empty:
+                continue
+            groups = s["sector"] if p.sector_neutral else None
+            s["momentum_rank"] = pct_rank(s["momentum"], groups)
+            s["value_rank"] = pd.concat(
+                [pct_rank(s["earnings_yield"], groups), pct_rank(s["book_to_market"], groups)],
+                axis=1,
+            ).mean(axis=1)
+            s["quality_rank"] = pct_rank(s["gross_profitability"], groups)
+            total = p.momentum_weight + p.value_weight + p.quality_weight
+            s["score"] = (
+                p.momentum_weight * s["momentum_rank"]
+                + p.value_weight * s["value_rank"]
+                + p.quality_weight * s["quality_rank"]
+            ) / total
+            s["rank"] = s["score"].rank(ascending=False, method="first").astype(int)
+            tables[date] = s.sort_values("rank")
+        return tables
+
+    def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
+        p = self.params
+        ranks = table["rank"]
+        keep = ranks.reindex(previous).dropna()
+        keep = keep[keep <= p.keep_rank].sort_values().index[: p.top_n].tolist()
+        fill = [t for t in ranks.sort_values().index if t not in keep][: p.top_n - len(keep)]
+        chosen = keep + fill
+        return pd.Series(1.0 / len(chosen), index=chosen) if chosen else pd.Series(dtype=float)
+
+
+# ---------------------------------------------------------------- ETF rotation
+
+ETF_UNIVERSES = {
+    "assets": ("SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", "TLT", "IEF", "LQD", "HYG", "GLD", "DBC"),
+    "sectors": ("XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"),
+}
+
+
+@dataclass(frozen=True)
+class EtfRotationParams:
+    universe: str = param(
+        "assets",
+        "assets: US large, tech and small caps, developed and emerging markets, REITs, "
+        "Treasuries, credit, gold and commodities. sectors: the eleven S&P 500 sector funds.",
+        choices=tuple(ETF_UNIVERSES),
+    )
+    top_n: int = param(3, "Number of funds held, equally weighted.")
+    lookback_months: tuple[int, ...] = param(
+        (3, 6, 12),
+        "Momentum is the average total return over these lookbacks.",
+        choices=(1, 3, 6, 12),
+    )
+    cash_filter: bool = param(
+        True,
+        f"Hold the T-bill fund ({RISK_FREE}) in place of any pick whose momentum is below "
+        f"{RISK_FREE}'s.",
+    )
+    rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly", "weekly"))
+    cost_bps: float = param(5.0, "Trading cost per side in basis points of the amount traded.")
+
+
+class EtfRotation:
+    name = "etf-rotation"
+    title = "ETF momentum rotation"
+    description = (
+        "Holds the N funds with the strongest recent momentum from a fixed list, equally "
+        "weighted. Momentum is the average total return over the lookback periods. With "
+        f"the cash filter on, a pick that isn't beating T-bills ({RISK_FREE}) is replaced "
+        "by T-bills, which moves the portfolio to cash in falling markets."
+    )
+    factor_columns = ()
+
+    def __init__(self, params: EtfRotationParams | None = None):
+        self.params = validate(params or EtfRotationParams())
+        if not self.params.lookback_months:
+            raise ValueError("lookback_months needs at least one period")
+        if self.params.top_n < 1:
+            raise ValueError("top_n must be at least 1")
+        self.funds = ETF_UNIVERSES[self.params.universe]
+        self.warmup = max(self.params.lookback_months) * MONTH
+        returns = tuple(f"return_{m}m" for m in sorted(self.params.lookback_months))
+        self.display_columns = ("rank", "name", *returns, "score", "beats_cash")
+
+    def prices(self, data: Dataset) -> pd.DataFrame:
+        return data.fund_prices([*self.funds, RISK_FREE])
+
+    def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
+        prices = fill_prices(self.prices(data))
+        names = data.names(prices.columns, "funds")
+        tables = {}
+        for date in dates:
+            i = data.calendar.get_loc(date)
+            if i < self.warmup:
+                continue
+            returns = pd.DataFrame(
+                {
+                    f"return_{m}m": trailing_return(prices, i, m * MONTH)
+                    for m in sorted(self.params.lookback_months)
+                }
+            )
+            returns["score"] = returns.mean(axis=1, skipna=False)
+            cash_score = returns.loc[RISK_FREE, "score"]
+            table = returns.drop(RISK_FREE).dropna(subset=["score"])
+            if table.empty:
+                continue
+            table.insert(0, "name", names.reindex(table.index))
+            table["beats_cash"] = table["score"] > cash_score
+            table["rank"] = table["score"].rank(ascending=False, method="first").astype(int)
+            tables[date] = table.sort_values("rank")
+        return tables
+
+    def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
+        picks = table.head(self.params.top_n)
+        weight = 1.0 / self.params.top_n
+        weights: dict[str, float] = {}
+        for ticker, row in picks.iterrows():
+            held = RISK_FREE if self.params.cash_filter and not row["beats_cash"] else ticker
+            weights[held] = weights.get(held, 0.0) + weight
+        # Fewer eligible funds than top_n: the empty slots are cash too.
+        if len(picks) < self.params.top_n:
+            weights[RISK_FREE] = weights.get(RISK_FREE, 0.0) + weight * (
+                self.params.top_n - len(picks)
+            )
+        return pd.Series(weights)
+
+
+# ---------------------------------------------------------------- registry
+
+STRATEGIES = {cls.name: (cls, params) for cls, params in [
+    (StockFactors, StockFactorParams),
+    (EtfRotation, EtfRotationParams),
+]}
+
+
+def make(name: str, overrides: dict[str, str] | None = None):
+    """Build a strategy by name, with parameters overridden from text."""
+    if name not in STRATEGIES:
+        raise ValueError(f"unknown strategy {name!r}; known: {', '.join(STRATEGIES)}")
+    cls, params_cls = STRATEGIES[name]
+    return cls(with_overrides(params_cls(), overrides or {}))
+
+
+def params_dict(strategy) -> dict:
+    return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(strategy.params).items()}
