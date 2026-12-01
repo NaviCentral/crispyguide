@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from crispyguide.research import backtest, runs, strategies
+from crispyguide.research import backtest, runs, strategies, sweep
 from crispyguide.research.data import RISK_FREE, Dataset, data_version
 from crispyguide.web import charts
 
@@ -223,6 +223,8 @@ def _show_run(meta: dict, frames: dict[str, pd.DataFrame]) -> None:
             "Sharpe ratio is measured against T-bill returns (BIL). Turnover counts one "
             "side of each trade; costs are already taken out of the returns."
         )
+        if meta.get("confidence"):
+            _show_confidence(meta)
 
     if "quantile_summary" in frames:
         st.markdown("**Does the score rank the whole universe?**")
@@ -263,6 +265,165 @@ def _show_run(meta: dict, frames: dict[str, pd.DataFrame]) -> None:
 
     with st.expander("Parameters and data versions"):
         st.json({"params": meta["params"], "code": meta["code"], "data": meta["data"]})
+
+
+def _show_confidence(meta: dict) -> None:
+    """How far the headline numbers could be luck: ranges from reshuffled histories."""
+    conf, stats = meta["confidence"], meta["stats"]
+    ranges = conf["intervals"]
+    gap = {"CAGR over SPY": stats["CAGR"]["strategy"] - stats["CAGR"]["benchmark"],
+           "Sharpe ratio over SPY": (stats["Sharpe ratio"]["strategy"]
+                                     - stats["Sharpe ratio"]["benchmark"])}
+
+    def show(metric, value, signed=False):
+        if metric.startswith("Sharpe"):
+            return f"{value:+.2f}" if signed else f"{value:.2f}"
+        return f"{value:+.1%}" if signed else f"{value:.1%}"
+
+    rows = []
+    for metric, (low, high) in ranges.items():
+        signed = metric in gap
+        value = gap[metric] if signed else stats[metric]["strategy"]
+        rows.append({"": metric, "Result": show(metric, value, signed),
+                     "95% range": f"{show(metric, low, signed)} to {show(metric, high, signed)}"})
+    st.markdown("**How sure is this?**")
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.caption(
+        f"Ranges come from reshuffling the daily history {conf['resamples']:,} times in "
+        f"blocks of about a month. The strategy beat SPY's return in "
+        f"**{conf['beats_spy_return']:.0%}** of those histories and its Sharpe ratio in "
+        f"**{conf['beats_spy_sharpe']:.0%}**; a dependable edge would manage 95% or more. "
+        f"After allowing for its beta of {conf['beta']:.2f}, its alpha is "
+        f"{conf['alpha']:+.1%} a year with a t-statistic of {conf['alpha_t']:.1f} "
+        "(above 2 is conventionally significant)."
+    )
+
+
+# ---------------------------------------------------------------- sweeps
+
+VARIANT_COLUMNS = {
+    "CAGR": st.column_config.NumberColumn("CAGR", format="percent"),
+    "Sharpe ratio": st.column_config.NumberColumn("Sharpe", format="%.2f"),
+    "Max drawdown": st.column_config.NumberColumn("Max drawdown", format="percent"),
+    "Beta to SPY": st.column_config.NumberColumn("Beta", format="%.2f"),
+    "Turnover per year": st.column_config.NumberColumn("Turnover a year", format="percent"),
+    "alpha": st.column_config.NumberColumn(
+        "Alpha a year", format="percent", help="Return left after allowing for its beta."),
+    "alpha_t": st.column_config.NumberColumn("Alpha t", format="%.2f"),
+    "p_alone": st.column_config.NumberColumn(
+        "p alone", format="%.3f", help="The alpha's p-value as if this were the only try."),
+    "adjusted_p": st.column_config.NumberColumn(
+        "p of many", format="%.3f",
+        help="How often the best of all the variants does at least this well when none has "
+             "any edge. Under 0.05 is significant after allowing for the number tried."),
+    "is_default": st.column_config.CheckboxColumn("Default"),
+}
+
+
+@st.cache_data(max_entries=20)
+def _load_sweep(data_dir: str, sweep_id: str):
+    return sweep.load(Path(data_dir), sweep_id)  # a sweep never changes once saved
+
+
+@st.cache_data(max_entries=10)
+def _grid_size(strategy_name: str) -> int:
+    return len(sweep.expand(strategy_name, sweep.DEFAULT_GRIDS[strategy_name])[0])
+
+
+def _sweeps(strategy, settings) -> None:
+    data_dir = settings.data_dir
+    st.subheader("Robustness: the same strategy under other settings")
+    st.caption(
+        "One backtest's settings were chosen by someone who had seen the history. A sweep "
+        "runs the whole neighbourhood of settings, to show whether the result is typical "
+        "of its neighbours or a lucky peak, and whether even the best variant is more than "
+        "the luck of trying many."
+    )
+    under_way = sweep.running(data_dir)
+    for r in under_way:
+        st.info(f"A sweep of {r['strategy']} is {r['stage']}: {r['done']:,} of "
+                f"{r['total']:,} variants.")
+    c1, c2 = st.columns([3, 1], vertical_alignment="center")
+    if strategy is not None and strategy.name in sweep.DEFAULT_GRIDS:
+        busy = any(r["strategy"] == strategy.name for r in under_way)
+        if c1.button(f"Run the standard sweep for {strategy.title} "
+                     f"({_grid_size(strategy.name):,} variants)", disabled=busy,
+                     help="Runs on the server in the background: a minute or two. "
+                          "Press Refresh to see it finish."):
+            sweep.launch(data_dir, strategy.name)
+            st.session_state["sweep.flash"] = ("Sweep started on the server. Press Refresh "
+                                               "in a minute.")
+            st.rerun()
+    c2.button("Refresh", width="stretch", key="sweep.refresh")
+    flash = st.session_state.pop("sweep.flash", None)
+    if flash:
+        st.success(flash)
+
+    saved = sweep.list_sweeps(data_dir)
+    if not saved:
+        st.caption("No sweeps yet.")
+        return
+    by_id = {m["id"]: m for m in saved}
+    ids = list(by_id)
+    mine = [i for i in ids if strategy is not None and by_id[i]["strategy"] == strategy.name]
+    picked = st.selectbox(
+        "Show sweep", ids, index=ids.index(mine[0]) if mine else 0, key="sweep.pick",
+        format_func=lambda i: f"{i}  ·  {by_id[i]['variants']:,} variants")
+    meta, table = _load_sweep(str(data_dir), picked)
+    summary, n = meta["summary"], meta["variants"]
+    best, default = summary["best"], summary["default"]
+
+    st.markdown(f"**{meta['title']}**, {meta['start']} to {meta['end']}: {n:,} variants")
+    tiles = st.columns(4)
+    tiles[0].metric("Beat SPY's Sharpe ratio", f"{summary['beat_spy_sharpe']:.0%}",
+                    help=f"SPY's was {summary['spy']['Sharpe ratio']:.2f}.")
+    tiles[1].metric("Median Sharpe ratio", f"{summary['sharpe']['median']:.2f}",
+                    f"{summary['sharpe']['median'] - summary['spy']['Sharpe ratio']:+.2f} vs SPY")
+    tiles[2].metric("Default's rank", f"{default['sharpe_rank']:,} of {n:,}" if default
+                    else "not in grid", help="By Sharpe ratio; 1 is best.")
+    tiles[3].metric("Significant after all tries", f"{summary['significant']:,}",
+                    help=f"Variants whose alpha is significant at 5% once the number tried "
+                         f"is allowed for. Taken one at a time, "
+                         f"{summary['significant_alone']:,} would look significant.")
+    settings_text = ", ".join(f"{k} = {best[k]}" for k in meta["grid"])
+    st.markdown(
+        f"The best variant by alpha ({settings_text}) shows {best['alpha']:+.1%} a year "
+        f"with a t-statistic of {best['alpha_t']:.1f}. Tested alone, its p-value is "
+        f"{best['p_alone']:.3f}; as the best of {n:,} tries it is "
+        f"**{best['adjusted_p']:.3f}**"
+        + (", so it survives." if best["adjusted_p"] < 0.05 else
+           ", which luck alone would produce that often."))
+
+    markers = {"SPY": summary["spy"]["Sharpe ratio"]}
+    if default:
+        markers["Default"] = default["Sharpe ratio"]
+    st.markdown("**Sharpe ratio across the variants**")
+    st.altair_chart(charts.histogram(table["Sharpe ratio"], markers, "Sharpe ratio"),
+                    width="stretch")
+
+    if summary["effects"]:
+        st.markdown("**Which settings matter**")
+        st.caption("The median across every variant with each value. A setting that barely "
+                   "moves the median doesn't matter much; one where a single value stands "
+                   "far above its neighbours deserves suspicion.")
+        effects = pd.DataFrame([{"setting": name, **row}
+                                for name, rows in summary["effects"].items() for row in rows])
+        st.dataframe(effects, hide_index=True, column_config={
+            "setting": "Setting", "value": "Value",
+            "variants": st.column_config.NumberColumn("Variants", format="%d"),
+            "median_sharpe": st.column_config.NumberColumn("Median Sharpe", format="%.2f"),
+            "median_cagr": st.column_config.NumberColumn("Median CAGR", format="percent"),
+            "median_alpha": st.column_config.NumberColumn("Median alpha", format="percent"),
+            "beat_spy_sharpe": st.column_config.NumberColumn("Beat SPY's Sharpe",
+                                                             format="percent")})
+
+    st.markdown("**Every variant**")
+    order = [*meta["grid"], "CAGR", "Sharpe ratio", "Max drawdown", "Beta to SPY",
+             "Turnover per year", "alpha", "alpha_t", "p_alone", "adjusted_p", "is_default"]
+    st.dataframe(table.sort_values("alpha_t", ascending=False)[order], hide_index=True,
+                 column_config=VARIANT_COLUMNS)
+    st.caption(f"Sweep {meta['id']} · code {meta['code']} · {meta['seconds']:.0f} s on "
+               f"{meta['workers']} workers")
 
 
 def _run_label(meta: dict) -> str:
@@ -327,6 +488,8 @@ def backtest_tab(strategy, data: Dataset, settings) -> None:
     saved = runs.list_runs(settings.data_dir)
     if not saved:
         st.info("No backtests yet. Pick a strategy in the sidebar and run one.")
+        st.divider()
+        _sweeps(strategy, settings)
         return
     ids = [m["id"] for m in saved]
     by_id = {m["id"]: m for m in saved}
@@ -340,3 +503,5 @@ def backtest_tab(strategy, data: Dataset, settings) -> None:
     st.divider()
     st.subheader("Compare saved runs")
     _compare(settings, saved)
+    st.divider()
+    _sweeps(strategy, settings)

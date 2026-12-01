@@ -20,7 +20,7 @@ from ..portfolio import db
 from ..portfolio import holdings as holdings_mod
 from ..portfolio import risk as risk_mod
 from ..portfolio import trades as trade_lists
-from ..research import backtest, runs, strategies
+from ..research import backtest, runs, significance, strategies
 from ..research.data import Dataset
 
 MAX_RESULT_CHARS = 20_000  # what one tool result may add to the conversation
@@ -112,6 +112,17 @@ DEFINITIONS = [
                        "headline statistics.",
         "input_schema": {"type": "object", "properties": {
             "limit": {"type": "integer", "description": "How many (default 10)."}}},
+    },
+    {
+        "name": "sweeps",
+        "description": "Robustness sweeps: a strategy backtested under hundreds of settings, "
+                       "showing how typical the default result is, which settings matter, and "
+                       "whether the best variant's alpha survives a test that allows for how "
+                       "many were tried. Without an id: the saved sweeps; with one: its "
+                       "summary and best variants. Sweeps are run from the Backtest tab or "
+                       "`cg sweep run`; this tool only reads them.",
+        "input_schema": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "A sweep id from the list."}}},
     },
     {
         "name": "track_record",
@@ -268,6 +279,8 @@ class Toolbox:
             text += ["Whole universe by score quintile, equal weight, before costs:",
                      _csv(quintiles), "Information coefficients:", _csv(ic)]
             tables += [("Quintiles", quintiles), ("Information coefficients", ic)]
+        if result.confidence:
+            text += ["How sure the result is:", *significance.describe(result.confidence)]
         return ToolOutput("\n".join(text), tables)
 
     def _list_backtests(self, limit: int = 10) -> ToolOutput:
@@ -283,6 +296,31 @@ class Toolbox:
             for m in saved
         ])
         return ToolOutput(_csv(frame), [("Saved backtests", frame)])
+
+    def _sweeps(self, id: str | None = None) -> ToolOutput:
+        from ..research import sweep
+
+        if id is None:
+            saved = sweep.list_sweeps(self.data_dir)
+            if not saved:
+                return ToolOutput("No sweeps saved yet. They are run from the Backtest tab "
+                                  "or with `cg sweep run STRATEGY` on the server.")
+            frame = pd.DataFrame([
+                {"id": m["id"], "strategy": m["strategy"], "start": m["start"], "end": m["end"],
+                 "variants": m["variants"],
+                 "median Sharpe": m["summary"]["sharpe"]["median"],
+                 "SPY Sharpe": m["summary"]["spy"]["Sharpe ratio"],
+                 "share beating SPY Sharpe": m["summary"]["beat_spy_sharpe"],
+                 "significant after all tries": m["summary"]["significant"]}
+                for m in saved])
+            return ToolOutput(_csv(frame), [("Saved sweeps", frame)])
+        meta, table = sweep.load(self.data_dir, id)
+        columns = [*meta["grid"], "CAGR", "Sharpe ratio", "Max drawdown", "alpha", "alpha_t",
+                   "p_alone", "adjusted_p", "is_default"]
+        top = table.sort_values("alpha_t", ascending=False).head(15)[columns].reset_index()
+        return ToolOutput("\n".join([*sweep.describe(meta), "Top variants by alpha t-statistic "
+                                     "(adjusted_p allows for the number tried):", _csv(top)]),
+                          [("Top variants", top)])
 
     def _track_record(self, track: str | None = None) -> ToolOutput:
         from ..research import track as tracking

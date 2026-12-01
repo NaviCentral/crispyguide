@@ -19,6 +19,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import significance
 from .data import BENCHMARK, RISK_FREE, Dataset, rebalance_dates, to_returns
 from .strategies import params_dict
 
@@ -57,6 +58,7 @@ class BacktestResult:
     quantiles: pd.DataFrame | None = None  # per holding period: quintile returns, ICs
     quantile_summary: pd.DataFrame | None = None  # annualised return per quintile
     ic_summary: pd.DataFrame | None = None  # information coefficient per factor
+    confidence: dict | None = None  # ranges for the headline numbers (significance.py)
 
 
 def simulate(
@@ -183,7 +185,11 @@ def quantile_analysis(
     return periods, quantile_summary, pd.DataFrame(ic).T
 
 
-def run(strategy, data: Dataset, start=None, end=None) -> BacktestResult:
+MIN_DAYS_FOR_CONFIDENCE = 126  # under half a year, ranges say nothing useful
+
+
+def signal_dates(strategy, data: Dataset, start=None, end=None):
+    """The signal dates a backtest of this strategy uses, and the last day it simulates."""
     calendar = data.calendar
     stop = calendar[-1] if end is None else calendar[calendar <= pd.Timestamp(end)][-1]
     signals = rebalance_dates(calendar, strategy.params.rebalance)
@@ -200,6 +206,14 @@ def run(strategy, data: Dataset, start=None, end=None) -> BacktestResult:
             f"to {calendar[-1].date()}, and {strategy.title} needs {strategy.warmup} trading "
             "days of history before its first signal"
         )
+    return signals, stop
+
+
+def run(strategy, data: Dataset, start=None, end=None, analyse: bool = True) -> BacktestResult:
+    """Backtest a strategy. With `analyse` off (sweeps), the quintile analysis and the
+    confidence ranges are skipped: just the returns and their statistics."""
+    calendar = data.calendar
+    signals, stop = signal_dates(strategy, data, start, end)
 
     tables = strategy.rank(data, signals)
     rebalances: list[Rebalance] = []
@@ -217,7 +231,8 @@ def run(strategy, data: Dataset, start=None, end=None) -> BacktestResult:
     if not rebalances:
         raise ValueError("the strategy found nothing to hold in this period")
 
-    returns = to_returns(strategy.prices(data))
+    returns = (strategy.returns(data) if hasattr(strategy, "returns")
+               else to_returns(strategy.prices(data)))
     port, trades = simulate(
         returns, [(r.trade_date, r.weights) for r in rebalances], strategy.params.cost_bps, stop
     )
@@ -258,10 +273,14 @@ def run(strategy, data: Dataset, start=None, end=None) -> BacktestResult:
         holdings=holdings,
         stats=summarize(daily, trades),
     )
+    if not analyse:
+        return result
     if strategy.factor_columns:
         analysis = quantile_analysis(rebalances, returns, strategy.factor_columns, stop)
         if analysis is not None:
             result.quantiles, result.quantile_summary, result.ic_summary = analysis
+    if len(daily) >= MIN_DAYS_FOR_CONFIDENCE:
+        result.confidence = significance.bootstrap(daily).as_dict()
     return result
 
 

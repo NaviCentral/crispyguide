@@ -77,6 +77,7 @@ def save(result: BacktestResult, data_dir: Path, data_version: dict[str, str]) -
             metric: {k: (None if pd.isna(v) else float(v)) for k, v in row.items()}
             for metric, row in result.stats.to_dict(orient="index").items()
         },
+        "confidence": result.confidence,
     }
     for name in FRAMES:
         frame = getattr(result, name)

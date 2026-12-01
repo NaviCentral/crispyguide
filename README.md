@@ -157,6 +157,49 @@ daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
+## How sure is a result?
+
+A backtest gives one number from one history. Two tools say how much to read
+into it.
+
+**Ranges on every backtest.** Each run reshuffles its daily returns 2,000 times
+in blocks of about a month (the stationary bootstrap, which keeps volatility
+clustering), holding each day's strategy, SPY and T-bill returns together. That
+gives a 95% range for CAGR, Sharpe ratio, max drawdown and the gaps to SPY, and
+the share of reshuffled histories in which the strategy beat SPY: a dependable
+edge manages 95% or more. Alongside is the alpha left after allowing for the
+strategy's beta, with a t-statistic (Newey-West). Leverage raises return but not
+alpha. These show under **How sure is this?** in the Backtest tab, in
+`cg backtest`, and in Ask's answers.
+
+**Sweeps.** One backtest's settings were chosen by someone who had seen the
+history. A sweep runs the whole neighbourhood of settings and shows:
+
+- where the variants sit against SPY, and where the default ranks among them: a
+  sound strategy does about as well with 30 stocks as with 20;
+- which settings matter (the median result for each value of each setting);
+- whether the best variant is more than luck. The best of hundreds always looks
+  good, so each variant's alpha is compared with the best that luck alone
+  produces across the whole sweep, in reshuffles that keep the variants
+  together because they are highly correlated. `p alone` is what a variant
+  would score as the only try; `p of many` allows for the number tried.
+
+```
+cg sweep run stock-factors                      # the standard grid: 336 variants
+cg sweep run etf-rotation --grid top_n 1 2 3 --grid cash_filter true false
+cg sweep list
+cg sweep show ID
+```
+
+The Backtest tab's **Robustness** section starts a strategy's standard sweep on
+the server and shows saved ones. Variants run in parallel processes that
+memory-map one copy of the price panels, so a few hundred take a minute or two
+on haruhi. Sweeps are saved in `data/sweeps/`.
+
+What a sweep can't do: allow for choices made outside its grid, such as which
+factors exist at all, or the strategies tried and dropped before it. The Track
+record is the only test free of those.
+
 ## Machine learning
 
 A third strategy, **`ml-stocks`**, holds the top 20 stocks as ranked by a model
@@ -356,6 +399,7 @@ updated in place whenever its instructions or tools change in
 | `cg screen NAME` | Rank the universe on the latest close |
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
 | `cg runs` | List saved backtests |
+| `cg sweep run` / `list` / `show` | Run a strategy under many settings; is it robust, and more than luck? |
 | `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |

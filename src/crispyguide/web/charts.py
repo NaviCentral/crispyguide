@@ -10,6 +10,7 @@ The benchmark is drawn in neutral grey as a reference, never in a series hue.
 from __future__ import annotations
 
 import altair as alt
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -98,6 +99,44 @@ def lines(
     ]
     if len(order) <= 4:
         layers.append(_end_labels(long))
+    return alt.layer(*layers).properties(height=height)
+
+
+def histogram(values: pd.Series, markers: dict[str, float], x_title: str,
+              value_format: str = ".2f", bins: int = 24, height: int = 240) -> alt.LayerChart:
+    """How many values fall in each range, with labelled vertical markers (the
+    benchmark, the default settings). Markers are neutral rules named in text ink."""
+    counts, edges = np.histogram(values.dropna(), bins=bins)
+    data = pd.DataFrame({"low": edges[:-1], "high": edges[1:],
+                         "mid": (edges[:-1] + edges[1:]) / 2, "count": counts})
+    low = min([edges[0], *markers.values()])
+    high = max([edges[-1], *markers.values()])
+    pad = (high - low) * 0.04 or 0.01
+    scale = alt.Scale(domain=[low - pad, high + pad], nice=False)
+    x = alt.X("mid:Q", title=x_title, axis=alt.Axis(format=value_format), scale=scale)
+    layers = [
+        alt.Chart(data[data["count"] > 0])
+        .mark_bar(size=14, color=series_color(0), cornerRadiusEnd=4)
+        # A quarter of headroom above the tallest bar, where the marker labels sit.
+        .encode(x=x, y=alt.Y("count:Q", title="Variants",
+                             scale=alt.Scale(domain=[0, max(int(counts.max()), 1) * 1.25])),
+                tooltip=[alt.Tooltip("low:Q", title="From", format=value_format),
+                         alt.Tooltip("high:Q", title="To", format=value_format),
+                         alt.Tooltip("count:Q", title="Variants")])
+    ]
+    # Labels sit at the top, stepped down so two close markers don't collide; the
+    # rightmost label goes to the left of its rule so it stays inside the plot.
+    ordered = sorted(markers.items(), key=lambda kv: kv[1])
+    for i, (name, value) in enumerate(ordered):
+        marker = pd.DataFrame({"value": [value], "label": [f"{name} {value:{value_format}}"]})
+        last = i == len(ordered) - 1 and len(ordered) > 1
+        layers.append(alt.Chart(marker).mark_rule(color=REFERENCE[theme()], strokeWidth=1.5)
+                      .encode(x=alt.X("value:Q", scale=scale)))
+        layers.append(alt.Chart(marker)
+                      .mark_text(align="right" if last else "left", dx=-5 if last else 5,
+                                 baseline="top", color=INK[theme()])
+                      .encode(x=alt.X("value:Q", scale=scale), y=alt.value(2 + 15 * i),
+                              text="label:N"))
     return alt.layer(*layers).properties(height=height)
 
 

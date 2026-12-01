@@ -178,6 +178,12 @@ def cmd_backtest(settings, args) -> int:
         print("\nInformation coefficient (rank correlation with next period's return):")
         for factor, row in result.ic_summary.iterrows():
             print(f"  {factor:<16}mean {row['mean IC']:+.3f}  t-stat {row['t-stat']:+.2f}")
+    if result.confidence:
+        from .research import significance
+
+        print("\nHow sure is this?")
+        for line in significance.describe(result.confidence):
+            print("  " + line)
     print(f"\nsaved as run {run_id}")
     return 0
 
@@ -437,6 +443,47 @@ def cmd_track(settings, args) -> int:
     return 0
 
 
+@_research_command
+def cmd_sweep(settings, args) -> int:
+    from .research import sweep
+
+    data_dir = settings.data_dir
+    if args.action == "list":
+        for m in sweep.list_sweeps(data_dir):
+            s = m["summary"]
+            print(f"{m['id']:<44}{m['variants']:>6} variants  median Sharpe "
+                  f"{s['sharpe']['median']:.2f}  SPY {s['spy']['Sharpe ratio']:.2f}  "
+                  f"significant {s['significant']}")
+        for r in sweep.running(data_dir):
+            print(f"{r['id']:<44}{r['stage']}: {r['done']:,} of {r['total']:,}")
+        return 0
+    if args.action == "show":
+        meta, table = sweep.load(data_dir, args.id)
+        for line in sweep.describe(meta):
+            print(line)
+        columns = [*meta["grid"], "CAGR", "Sharpe ratio", "Max drawdown", "alpha", "alpha_t",
+                   "adjusted_p"]
+        print(f"\nTop {args.rows} by alpha t-statistic:")
+        print(table.sort_values("alpha_t", ascending=False).head(args.rows)[columns].to_string(
+            float_format=lambda x: f"{x:.3f}"))
+        return 0
+
+    def progress(done, total, stage):
+        print(f"\r{stage}: {done:,} of {total:,}   ", end="", file=sys.stderr, flush=True)
+
+    grid = sweep.parse_grid(args.grid) if args.grid else None
+    sweep_id = sweep.run(settings.lake, data_dir, args.strategy, grid, args.start, args.end,
+                         args.workers, progress)
+    print(file=sys.stderr)
+    meta, _ = sweep.load(data_dir, sweep_id)
+    print(f"{meta['variants']:,} variants in {meta['seconds']:.0f} s on {meta['workers']} "
+          f"workers\n")
+    for line in sweep.describe(meta):
+        print(line)
+    print(f"\nsaved as sweep {sweep_id}")
+    return 0
+
+
 def _print_ml_report(report: dict) -> None:
     print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
           f"({report['device']}), data through {report['data_through']}: "
@@ -635,6 +682,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                    help="list the last N questions asked (default 20)")
     p.set_defaults(fn=cmd_ask)
+
+    p = sub.add_parser("sweep", help="run a strategy under many settings: is the result "
+                                     "robust, and is the best more than luck?")
+    actions = p.add_subparsers(dest="action", required=True)
+    a = actions.add_parser("run", help="run a sweep (the strategy's standard grid by default)")
+    a.add_argument("strategy")
+    a.add_argument("--grid", action="append", nargs="+", metavar=("NAME", "VALUE"),
+                   help="a parameter and the values to try, e.g. --grid top_n 10 20 30; "
+                        "repeat for more parameters. keep_rank takes 2x for twice top_n")
+    a.add_argument("--start", metavar="YYYY-MM-DD")
+    a.add_argument("--end", metavar="YYYY-MM-DD")
+    a.add_argument("--workers", type=int, help="parallel processes (default: by core count)")
+    actions.add_parser("list", help="saved sweeps, and any still running")
+    a = actions.add_parser("show", help="a saved sweep's summary and best variants")
+    a.add_argument("id")
+    a.add_argument("--rows", type=int, default=15)
+    p.set_defaults(fn=cmd_sweep)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
                                      "recorded at the time, and how they've done")

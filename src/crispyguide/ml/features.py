@@ -16,7 +16,7 @@ import pandas as pd
 
 from ..research.backtest import TRADE_LAG
 from ..research.data import BENCHMARK, Dataset, to_returns
-from ..research.strategies import MONTH, SECTORS, fill_prices
+from ..research.strategies import MONTH, SECTORS
 
 YEAR = 12 * MONTH
 WARMUP = YEAR  # a year of prices before the first date with features
@@ -70,7 +70,7 @@ def _ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
 
 def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame:
     """One row per eligible stock per date: date, ticker, INFO columns and FEATURES."""
-    prices = fill_prices(data.stock_prices())
+    prices = data.stock_prices_filled()
     returns = prices.pct_change(fill_method=None)
     market = data.fund_prices([BENCHMARK])[BENCHMARK].pct_change(fill_method=None)
     snapshot = data.stock_snapshot([d for d in dates if data.calendar.get_loc(d) >= WARMUP])

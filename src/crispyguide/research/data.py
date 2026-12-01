@@ -11,6 +11,8 @@ Everything here answers "what was known at the close on date D":
 
 from __future__ import annotations
 
+import hashlib
+import json
 import threading
 from collections.abc import Iterable, Sequence
 from contextlib import closing
@@ -61,18 +63,35 @@ def rebalance_dates(calendar: pd.DatetimeIndex, frequency: str) -> pd.DatetimeIn
     return as_dates(last.to_numpy())
 
 
+SHARED_PANELS = ("stock_prices", "stock_prices_filled", "stock_returns")
+
+
+def _dates_key(dates) -> str:
+    text = ",".join(str(pd.Timestamp(d).date()) for d in dates)
+    return hashlib.sha1(text.encode()).hexdigest()[:16]
+
+
 class Dataset:
     """Read-only view of the lake for research. Loads lazily and caches what it loads.
 
     One instance can be shared between threads (the web app does this).
+
+    With `memoize`, derived panels and snapshots are kept too: right for a process
+    that runs many backtests (a sweep worker), wasteful for the long-lived web app.
+    `shared` is a folder written by export_shared(): its panels are memory-mapped
+    rather than loaded, so any number of worker processes share one copy.
     """
 
-    def __init__(self, lake: Path):
+    def __init__(self, lake: Path, memoize: bool = False, shared: Path | None = None):
         self.lake = lake
         self.version = data_version(lake)
-        self._lock = threading.Lock()
+        self.memoize = memoize
+        self.shared = shared
+        self._lock = threading.RLock()  # reentrant: one cached panel can be built from another
         self._cache: dict[object, pd.DataFrame] = {}
         self.calendar = self._load_calendar()
+        if shared is not None:
+            self._map_shared(shared)
 
     def query(self, sql: str, params: dict | None = None) -> pd.DataFrame:
         with closing(store.connect(self.lake, sandbox=True)) as con:
@@ -83,6 +102,36 @@ class Dataset:
             if key not in self._cache:
                 self._cache[key] = load()
             return self._cache[key]
+
+    def _memo(self, key, load):
+        """Kept only when memoize is on; otherwise built fresh for each caller."""
+        if self.memoize or key in self._cache:
+            return self._cached(key, load)
+        return load()
+
+    def export_shared(self, folder: Path, snapshot_dates=()) -> None:
+        """Write the stock panels, and the snapshots for each list of dates, where
+        other processes can map them: see `shared`."""
+        folder.mkdir(parents=True, exist_ok=True)
+        prices = self.stock_prices()
+        panels = {"stock_prices": prices,
+                  "stock_prices_filled": prices.ffill(limit=STALE_PRICE_DAYS),
+                  "stock_returns": to_returns(prices)}
+        for key, frame in panels.items():
+            np.save(folder / f"{key}.npy", frame.to_numpy())
+        (folder / "columns.json").write_text(json.dumps(list(prices.columns)), encoding="utf-8")
+        for dates in snapshot_dates:
+            self._query_snapshot(dates).to_parquet(
+                folder / f"snapshot-{_dates_key(dates)}.parquet", index=False)
+
+    def _map_shared(self, folder: Path) -> None:
+        columns = json.loads((folder / "columns.json").read_text(encoding="utf-8"))
+        for key in SHARED_PANELS:
+            values = np.load(folder / f"{key}.npy", mmap_mode="r")
+            if values.shape != (len(self.calendar), len(columns)):
+                raise ValueError(f"shared panel {key} doesn't match this lake")
+            self._cache[key] = pd.DataFrame(values, index=self.calendar,
+                                            columns=pd.Index(columns, dtype=object), copy=False)
 
     def _load_calendar(self) -> pd.DatetimeIndex:
         if "funds" not in self.version:
@@ -133,6 +182,16 @@ class Dataset:
                 {"categories": list(STOCK_CATEGORIES)},
             ),
         )
+
+    def stock_prices_filled(self) -> pd.DataFrame:
+        """stock_prices with short gaps carried forward: a price older than
+        STALE_PRICE_DAYS counts as missing. Filling only looks backwards."""
+        return self._memo("stock_prices_filled",
+                          lambda: self.stock_prices().ffill(limit=STALE_PRICE_DAYS))
+
+    def stock_returns(self) -> pd.DataFrame:
+        """Daily returns of stock_prices (see to_returns)."""
+        return self._memo("stock_returns", lambda: to_returns(self.stock_prices()))
 
     def fund_prices(self, tickers: Iterable[str]) -> pd.DataFrame:
         tickers = tuple(sorted(set(tickers)))
@@ -224,6 +283,21 @@ class Dataset:
         """
         if not len(dates):
             return pd.DataFrame()
+        if not self.memoize:
+            return self._query_snapshot(dates)
+        key = _dates_key(dates)
+
+        def load():
+            file = self.shared / f"snapshot-{key}.parquet" if self.shared else None
+            if file is not None and file.exists():
+                snap = pd.read_parquet(file)
+                snap["date"] = as_dates(snap["date"])
+                return snap
+            return self._query_snapshot(dates)
+
+        return self._cached(("snapshot", key), load)
+
+    def _query_snapshot(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
         snap = self.query(
             f"""
             WITH rd AS (SELECT CAST(unnest($dates) AS DATE) AS asof),

@@ -148,6 +148,8 @@ class StockFactors:
         "twelve months as reported, from the latest filing public on the signal date."
     )
     warmup = 12 * MONTH
+    uses_stock_panels = True  # what a sweep shares between its workers
+    uses_snapshots = True
     factor_columns = ("momentum_rank", "value_rank", "quality_rank", "score")
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "momentum", "earnings_yield",
@@ -166,9 +168,12 @@ class StockFactors:
     def prices(self, data: Dataset) -> pd.DataFrame:
         return data.stock_prices()
 
+    def returns(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_returns()
+
     def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
         p = self.params
-        prices = fill_prices(data.stock_prices())
+        prices = data.stock_prices_filled()
         snapshot = data.stock_snapshot(dates)
         tables = {}
         for date, s in snapshot.groupby("date"):
@@ -366,6 +371,7 @@ class MlStocks:
         "were available to learn from."
     )
     warmup = 12 * MONTH
+    uses_stock_panels = True
     factor_columns = ("score",)
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "mom_12_1", "earnings_yield",
@@ -380,6 +386,9 @@ class MlStocks:
 
     def prices(self, data: Dataset) -> pd.DataFrame:
         return data.stock_prices()
+
+    def returns(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_returns()
 
     def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
         from ..ml import predict  # the ML code builds on this module
