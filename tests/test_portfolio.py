@@ -141,6 +141,10 @@ def test_a_snapshot_with_no_positions_still_counts(tmp_path, dataset):
 
     tl = trades.trade_list(strategies.make("etf-rotation"), dataset, now, cash=now.cash)
     assert tl.capital == 400.0 and len(tl.orders) > 0
+    # Each order carries its own symbol's price, whatever order the strategy ranked them in.
+    close = dataset.prices(tl.orders["symbol"], "close").ffill().loc[tl.signal_date]
+    assert tl.orders.set_index("symbol")["price"].to_dict() == pytest.approx(close.to_dict())
+    assert (tl.orders["value"] == tl.orders["quantity"] * tl.orders["price"]).all()
 
 
 def test_cash_follows_trades_after_the_snapshot(tmp_path, dataset):

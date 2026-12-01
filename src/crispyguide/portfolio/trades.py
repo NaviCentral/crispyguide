@@ -54,24 +54,27 @@ def trade_list(strategy, data: Dataset, holdings: Holdings, cash: float,
     capital = float(managed["value"].fillna(0).sum()) + cash
     if capital <= 0:
         raise ValueError("nothing to invest: no managed holdings and no cash")
-    symbols = weights.index.union(managed.index)
+    # Every column below is matched to its symbol by label, never by position:
+    # the price lookup and the strategy's weights come back in different orders.
+    symbols = pd.Index(sorted(set(weights.index) | set(managed.index)), name="symbol")
     prices = data.prices(symbols, "close").ffill(limit=STALE_PRICE_DAYS).loc[date]
+    prices = prices.reindex(symbols)
     unpriced = prices[prices.isna()].index.tolist()
     if unpriced:
         raise ValueError(f"no recent price for {', '.join(unpriced)}")
 
-    target = (weights.reindex(symbols, fill_value=0.0) * capital / prices).apply(math.floor)
+    target_weight = weights.reindex(symbols, fill_value=0.0)
+    target = (target_weight * capital / prices).apply(math.floor)
     current = managed["quantity"].reindex(symbols, fill_value=0.0)
     change = target - current
     orders = pd.DataFrame({
-        "symbol": symbols,
-        "side": ["buy" if c > 0 else "sell" for c in change],
-        "quantity": change.abs().to_numpy(),
-        "price": prices.to_numpy(),
-        "current": current.to_numpy(),
-        "target": target.to_numpy(),
-        "target_weight": weights.reindex(symbols, fill_value=0.0).to_numpy(),
-    })
+        "side": change.map(lambda c: "buy" if c > 0 else "sell"),
+        "quantity": change.abs(),
+        "price": prices,
+        "current": current,
+        "target": target,
+        "target_weight": target_weight,
+    }).reset_index()
     orders["value"] = orders["quantity"] * orders["price"]
     resize_only = (orders["current"] > 0) & (orders["target"] > 0)
     orders = orders[(orders["quantity"] > 1e-9) & ~(resize_only & (orders["value"] < min_order))]
