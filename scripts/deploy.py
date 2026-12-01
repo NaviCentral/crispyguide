@@ -58,7 +58,7 @@ FRIDAY = (
     f"rm -f {FRIDAY_WINDOWS_HOME}/{BUNDLE}; "
     "[ -x .venv/bin/python ] || python3 -m venv .venv; "
     ".venv/bin/python -m pip install -q --upgrade pip; "
-    ".venv/bin/python -m pip install -q -e '.[ml]'; "
+    ".venv/bin/python -m pip install -q -e '.[ml,filings]'; "
     'echo installed in WSL"'
 )
 

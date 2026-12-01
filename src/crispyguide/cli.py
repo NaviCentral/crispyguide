@@ -531,6 +531,19 @@ def cmd_filings(settings, args) -> int:
         for line in done["failed"][:10]:
             print("  " + line[:200])
         return 0
+    if args.action == "embed":
+        from .filings import embed
+
+        def progress(n, total):
+            print(f"  {n:,} of {total:,} companies", flush=True)
+
+        table = embed.run(root, embed.encoder(args.model, args.device), progress)
+        print(f"{len(table):,} reports embedded, {int(table['risk_semantic'].notna().sum()):,} "
+              f"with a previous year to compare; saved to {root / 'semantic.parquet'}")
+        print(table[["risk_semantic", "risk_new_share", "risk_dropped_share"]].describe()
+              .loc[["count", "mean", "25%", "50%", "75%"]]
+              .to_string(float_format=lambda x: f"{x:.3f}"))
+        return 0
     if args.action == "measure":
         def progress(n, total):
             print(f"  {n:,} of {total:,} companies", flush=True)
@@ -543,7 +556,9 @@ def cmd_filings(settings, args) -> int:
               .to_string(float_format=lambda x: f"{x:.3f}"))
         return 0
     table = corpus.changes(settings.data_dir)
-    for measure in args.measure or ["risk_cosine", "sim_cosine", "mdna_cosine", "risk_jaccard"]:
+    usual = ["risk_cosine", "sim_cosine", "mdna_cosine", "risk_jaccard",
+             *[m for m in measures.SEMANTIC if m in table and table[m].notna().any()]]
+    for measure in args.measure or usual:
         result = study.study(data, table, measure)
         print(f"\n{measure}: fifths of companies by how similar the report was to the year "
               f"before, {result.attrs['from']:%Y-%m} to {result.attrs['to']:%Y-%m}")
@@ -786,6 +801,10 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--limit", type=int, metavar="N", help="only the first N companies")
     a = actions.add_parser("measure", help="compare each report with the year before")
     a.add_argument("--workers", type=int)
+    a = actions.add_parser("embed", help="on the GPU worker: what is new in each report's "
+                                         "risk factors, by meaning")
+    a.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
+    a.add_argument("--device", help="cuda or cpu (default: the GPU if there is one)")
     a = actions.add_parser("study", help="did the companies that changed most do worse?")
     a.add_argument("--measure", action="append", metavar="NAME",
                    help="which measure (repeatable; default: the main four)")

@@ -55,6 +55,26 @@ def sections(text: str) -> dict[str, str]:
     return found
 
 
+def passages(section: str, min_words: int = 40, max_words: int = 200) -> list[str]:
+    """A section cut into passages of about a paragraph: short blocks (headings, list
+    items) join what follows, and long ones are split."""
+    out, current = [], []
+    for block in section.split("\n"):
+        current.extend(block.split())
+        while len(current) >= max_words:
+            out.append(" ".join(current[:max_words]))
+            current = current[max_words:]
+        if len(current) >= min_words:
+            out.append(" ".join(current))
+            current = []
+    if current:
+        if out and len(current) < min_words:
+            out[-1] += " " + " ".join(current)
+        else:
+            out.append(" ".join(current))
+    return out
+
+
 def words(text: str) -> Counter:
     """How often each word appears (lower case, letters only, two or more)."""
     return Counter(_WORD.findall(text.lower()))

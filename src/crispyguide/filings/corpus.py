@@ -196,6 +196,10 @@ def measure(root: Path, data_dir: Path, workers: int | None = None, progress=Non
         if column not in table:
             table[column] = float("nan")
     table["filed"] = pd.to_datetime(table["filed"])
+    semantic = root / "semantic.parquet"  # the GPU worker's measures, if it has run
+    if semantic.exists():
+        table = table.merge(pd.read_parquet(semantic)[["accession", *measures.SEMANTIC]],
+                            on="accession", how="left")
     out = data_dir / "filings"
     out.mkdir(parents=True, exist_ok=True)
     tmp = out / "changes.parquet.tmp"

@@ -51,3 +51,5 @@ def compare(now: dict[str, Counter], before: dict[str, Counter]) -> dict[str, fl
 
 MEASURES = ("sim_cosine", "sim_jaccard", "risk_cosine", "risk_jaccard", "mdna_cosine",
             "mdna_jaccard", "length_change", "risk_length_change")
+# From the embedding model on the GPU worker (embed.py), when that has been run.
+SEMANTIC = ("risk_semantic", "risk_new_share", "risk_dropped_share")

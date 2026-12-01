@@ -4,7 +4,9 @@ the table of contents, and a rewritten risk section scores as changed."""
 
 import gzip
 import math
+import zlib
 
+import numpy as np
 import pandas as pd
 import pytest
 from synthetic import DATES, build_lake
@@ -196,6 +198,59 @@ def test_a_rewritten_risk_section_scores_as_changed(tmp_path):
     pd.testing.assert_frame_equal(corpus.changes(tmp_path), table)
     # Parsed sections are kept, so a second pass doesn't read the raw reports again.
     assert len(list((root / "parts").rglob("*.json.gz"))) == 30
+
+
+TOPIC_WORDS = {"supplier", "risk", "cyber", "threat", "revenue", "trend", "item", "factors"}
+
+
+def hashing_encoder(calls):
+    """Stands in for the embedding model: passages with the same words get the same
+    unit vector, passages about different things get different ones."""
+    def encode(passages):
+        calls.append(len(passages))
+        vectors = np.zeros((len(passages), 256), dtype=np.float32)
+        for row, passage in enumerate(passages):
+            for word in passage.lower().split():
+                # Only the words that carry the topic, as a real model weighs meaning
+                # over filler: "supplier risk number 7 could harm..." is about suppliers.
+                if word in TOPIC_WORDS:
+                    vectors[row, zlib.crc32(word.encode()) % 256] += 1
+        return vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-9)
+    return encode
+
+
+def test_new_risks_are_found_by_meaning_and_folded_into_the_measurements(tmp_path):
+    from crispyguide.filings import embed
+
+    data, universe, sec = lake_and_sec(tmp_path)
+    root = tmp_path / "filings"
+    corpus.fetch(root, universe.head(2), edgar.Edgar(CONTACT, session=sec, sleep=lambda s: None))
+    calls = []
+    table = embed.run(root, hashing_encoder(calls)).set_index("accession")
+    same, changed = table.loc["0000001000-22-000001"], table.loc["0000001001-22-000001"]
+    # S00 repeated itself: everything was said before, nothing new, nothing dropped.
+    assert same["risk_semantic"] == pytest.approx(1.0, abs=1e-3)
+    assert same["risk_new_share"] == 0 and same["risk_dropped_share"] == 0
+    # S01 replaced its risk factors: this year's are new, last year's are gone.
+    assert changed["risk_new_share"] > 0.9 and changed["risk_dropped_share"] > 0.9
+    assert changed["risk_semantic"] < 0.6 and changed["passages"] == 3
+    assert math.isnan(table.loc["0000001000-20-000001", "risk_semantic"])  # no year before
+
+    embedded = len(calls)
+    embed.run(root, hashing_encoder(calls))
+    assert len(calls) == embedded  # vectors are kept: nothing is embedded twice
+    measured = corpus.measure(root, tmp_path, workers=1).set_index("accession")
+    assert measured.loc["0000001001-22-000001", "risk_new_share"] > 0.9
+    assert measured.loc["0000001001-22-000001", "risk_cosine"] < 0.9  # both views agree
+
+
+def test_passages_are_about_a_paragraph_each():
+    blocks = "\n".join(["Heading", sentences("supplier risk", 8), "Short note.",
+                        sentences("cyber threat", 60)])
+    cut = text.passages(blocks)
+    assert all(40 <= len(p.split()) <= 240 for p in cut) and cut[0].startswith("Heading The")
+    assert " ".join(cut).split() == blocks.split()  # nothing lost, nothing repeated
+    assert text.passages("") == []
 
 
 def test_a_report_counts_from_the_day_after_it_is_filed_until_it_is_stale():
