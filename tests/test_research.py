@@ -1,98 +1,16 @@
-from datetime import datetime, timezone
-
 import numpy as np
 import pandas as pd
 import pytest
+from synthetic import DATES, build_lake, synthetic_tables
 
-from crispyguide import store
 from crispyguide.research import backtest, runs, strategies
-from crispyguide.research.data import Dataset, rebalance_dates, to_returns
-from crispyguide.research.strategies import ETF_UNIVERSES, StockFactorParams
-
-DATES = pd.bdate_range("2020-01-01", periods=420)
-SECTORS = ["Technology", "Healthcare", "Industrials", "Financial Services"]
-
-
-def write_table(lake, name, frame):
-    lake.mkdir(parents=True, exist_ok=True)
-    frame = frame.copy()
-    for column in ("date", "calendardate"):
-        if column in frame:
-            frame[column] = pd.to_datetime(frame[column]).dt.date  # DuckDB sees DATE
-    frame.to_parquet(lake / f"{name}.parquet", index=False)
-    manifest = store.read_manifest(lake)
-    manifest["tables"][name] = {
-        "file": f"{name}.parquet",
-        "size": (lake / f"{name}.parquet").stat().st_size,
-        "rows": len(frame),
-        "version": "test",
-        "source": "test",
-        "primary_key": [],
-        "synced_at": datetime.now(timezone.utc).isoformat(),
-    }
-    store.write_manifest(lake, manifest)
-
-
-def price_frame(ticker, closes, dates=DATES, volume=1e6):
-    return pd.DataFrame(
-        {"ticker": ticker, "date": dates, "close": closes, "closeadj": closes,
-         "closeunadj": closes, "volume": volume}
-    )
-
-
-def synthetic_tables(fund_drift=0.0004):
-    """Funds (SPY, BIL, the asset ETFs) and 40 stocks, one of which delists."""
-    rng = np.random.default_rng(7)
-    funds = []
-    for ticker in sorted({*ETF_UNIVERSES["assets"], "BIL"}):
-        if ticker == "BIL":
-            r = np.full(len(DATES), 0.0001)
-        else:
-            r = fund_drift + rng.normal(0, 0.003, len(DATES)) + rng.normal(0, 0.0004)
-        funds.append(price_frame(ticker, 100 * np.cumprod(1 + r)))
-    funds = pd.concat(funds)
-
-    stocks, daily, fundamentals, tickers = [], [], [], []
-    quarter_ends = pd.date_range("2019-09-30", DATES[-1], freq="QE")
-    for k in range(40):
-        ticker = f"S{k:02d}"
-        closes = 20 * np.cumprod(1 + rng.normal(0.0002 * (k % 5), 0.02, len(DATES)))
-        dates = DATES[:300] if ticker == "S39" else DATES  # S39 delists on day 300
-        closes = closes[: len(dates)]
-        stocks.append(price_frame(ticker, closes, dates))
-        daily.append(pd.DataFrame({"ticker": ticker, "date": dates, "marketcap": closes * 50.0}))
-        for q in quarter_ends:
-            fundamentals.append(
-                {"ticker": ticker, "dimension": "ART", "calendardate": q,
-                 "date": q + pd.Timedelta(days=40), "ebit": rng.uniform(1e7, 2e8),
-                 "debt": 2e8, "cashneq": 1e8, "equity": rng.uniform(2e8, 1e9),
-                 "gp": rng.uniform(1e8, 5e8), "assets": 1e9}
-            )
-        tickers.append({"table": "stocks", "ticker": ticker, "name": f"Stock {k}",
-                        "exchange": "NYSE", "category": "Domestic Common Stock",
-                        "sector": SECTORS[k % 4], "industry": "Things"})
-    for ticker in funds["ticker"].unique():
-        tickers.append({"table": "funds", "ticker": ticker, "name": f"Fund {ticker}",
-                        "exchange": "NYSEARCA", "category": "ETF", "sector": None,
-                        "industry": None})
-    return {
-        "funds": funds,
-        "stocks": pd.concat(stocks),
-        "daily": pd.concat(daily),
-        "fundamentals": pd.DataFrame(fundamentals),
-        "tickers": pd.DataFrame(tickers),
-    }
-
-
-def build_lake(path, tables):
-    for name, frame in tables.items():
-        write_table(path, name, frame)
-    return Dataset(path)
+from crispyguide.research.data import rebalance_dates, to_returns
+from crispyguide.research.strategies import StockFactorParams
 
 
 @pytest.fixture(scope="module")
 def dataset(tmp_path_factory):
-    return build_lake(tmp_path_factory.mktemp("lake"), synthetic_tables())
+    return build_lake(tmp_path_factory.mktemp("lake"))
 
 
 def test_rebalance_dates_are_last_trading_days():
