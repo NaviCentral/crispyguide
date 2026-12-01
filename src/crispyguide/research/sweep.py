@@ -74,6 +74,7 @@ DEFAULT_GRIDS = {
 CONSTRUCTION_GRIDS = {
     "stock-factors": {
         "top_n": ["20", "30"],
+        "keep_rank": ["2x"],
         "avoid_model": ["none", "xgb"],
         "max_sector": ["1", "0.3"],
         "weighting": ["equal", "inverse_vol"],
@@ -88,6 +89,7 @@ CONSTRUCTION_GRIDS = {
     },
     "ml-stocks": {
         "top_n": ["20", "50"],
+        "keep_rank": ["2x"],
         "max_sector": ["1", "0.3"],
         "weighting": ["equal", "inverse_vol"],
         "vol_target": ["0", "0.15", "0.2"],

@@ -152,3 +152,13 @@ def test_construction_sweeps_run_and_report_trades(tmp_path):
     assert by_target["0.01"] < by_target["0.0"]
     assert sweep.grid_for("blend", "standard") is None
     assert set(sweep.grid_for("blend", "construction")) >= {"core", "sleeve", "sleeve_weight"}
+
+
+@pytest.mark.parametrize("preset", ["standard", "construction"])
+def test_every_built_in_grid_is_fully_valid_or_says_why(preset):
+    # A grid that silently loses half its variants (keep_rank below top_n, say) tests
+    # less than it claims. Only stock-factors' all-weights-zero combinations may drop.
+    for name, grid in sweep.GRIDS[preset].items():
+        variants, invalid = sweep.expand(name, grid)
+        allowed = 48 if (name, preset) == ("stock-factors", "standard") else 0
+        assert invalid == allowed and len(variants) > 1, (name, preset, invalid)
