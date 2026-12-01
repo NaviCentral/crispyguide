@@ -72,9 +72,17 @@ One-time setup, from an administrator PowerShell on friday:
 
 ```
 wsl --install -d Ubuntu-24.04 --no-launch
-wsl -d Ubuntu-24.04 -u root -- bash -c "useradd -m -s /bin/bash -G sudo stebe; printf '[user]\ndefault=stebe\n' >> /etc/wsl.conf; apt-get update && apt-get install -y python3-venv"
+wsl -d Ubuntu-24.04 -u root -- bash -c "useradd -m -s /bin/bash -G sudo stebe; printf '[user]\ndefault=stebe\n' >> /etc/wsl.conf; apt-get update && apt-get install -y python3-venv git"
 wsl --terminate Ubuntu-24.04
 ```
+
+The `stebe` account inside WSL has no password. For admin work, start a root
+shell with `wsl -u root` instead of using `sudo`.
+
+If `(Get-CimInstance Win32_Processor).VirtualizationFirmwareEnabled` says
+`False` after enabling VT-x, check `(Get-CimInstance Win32_ComputerSystem).HypervisorPresent`:
+once the Windows hypervisor is running it hides the VT-x flag, so `True` there
+means virtualisation is on.
 
 Then deploy with `python scripts/deploy.py friday`, and on friday:
 
