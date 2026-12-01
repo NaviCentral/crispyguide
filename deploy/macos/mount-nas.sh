@@ -17,8 +17,16 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*"; }
 
 mounted() { /sbin/mount | grep -q " on ${MOUNT} (smbfs"; }
 
-# A listing that hangs means the server went away under the mount.
-answers() { /usr/bin/perl -e 'alarm 15; exec @ARGV' /bin/ls "$MOUNT" >/dev/null 2>&1; }
+# A listing that hangs or errors means the server went away under the mount. One
+# that is "not permitted" doesn't: that is macOS privacy protection refusing this
+# process (cron has no access to network volumes unless granted Full Disk Access),
+# and the mount is fine for everything that is allowed to use it.
+answers() {
+    local out
+    out=$(/usr/bin/perl -e 'alarm 15; exec @ARGV' /bin/ls "$MOUNT" 2>&1 >/dev/null) && return 0
+    case "$out" in *"not permitted"*) return 0 ;; esac
+    return 1
+}
 
 if mounted; then
     answers && exit 0

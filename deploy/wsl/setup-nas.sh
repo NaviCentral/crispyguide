@@ -77,8 +77,10 @@ chmod 600 "$CRED"
 mkdir -p "$MOUNT"
 chown "$OWNER": "$MOUNT"
 # Files belong to the worker's user and to nobody else. soft: fail rather than
-# hang when the NAS is off. nofail: WSL still starts without it.
-options="credentials=$CRED,uid=$(id -u "$OWNER"),gid=$(id -g "$OWNER"),file_mode=0600,dir_mode=0700,soft,nofail,_netdev"
+# hang when the NAS is off. noauto with x-systemd.automount: mounted on first use
+# rather than while WSL is still starting, when its own `mount -a` runs before the
+# network is up, fails, and prints a warning on every start.
+options="credentials=$CRED,uid=$(id -u "$OWNER"),gid=$(id -g "$OWNER"),file_mode=0600,dir_mode=0700,soft,nofail,_netdev,noauto,x-systemd.automount"
 {
     without_our_line
     echo "//$HOST/$SHARE $MOUNT cifs $options 0 0"
