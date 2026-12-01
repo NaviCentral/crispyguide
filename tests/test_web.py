@@ -169,6 +169,41 @@ def test_ask_tab_answers_and_shows_its_working(start, monkeypatch):
     assert any("$0.04" in c.value for c in at.caption)
 
 
+def test_ask_favourites_and_history(start, monkeypatch):
+    from test_ask import SQL_CALL, FakeStream, fake_client, idle, message, usage
+
+    from crispyguide.ask import history, session
+
+    run, data_dir = start
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    asked = []
+
+    def new_client():  # a fresh conversation's events for every question
+        asked.append(1)
+        return fake_client([FakeStream([
+            SQL_CALL, idle("i1", "requires_action"), message("m1", f"Answer {len(asked)}."),
+            usage("s1", 4), idle("i2", "end_turn")])])
+
+    monkeypatch.setattr(session, "client_from_env", new_client)
+    at = run()
+    at.chat_input[0].set_value("Which sector ETF led over 6 months?").run()
+    at.button(key="ask.star.0").click().run()
+    assert not at.exception
+    assert [f["question"] for f in history.favorites(data_dir)] == [
+        "Which sector ETF led over 6 months?"]
+    assert at.button(key="ask.star.0").disabled  # starred
+
+    fid = history.favorites(data_dir)[0]["id"]
+    at.button(key=f"ask.fav.run.{fid}").click().run()
+    assert not at.exception
+    assert any("Answer 2." in m.value for m in at.markdown)
+    assert len(history.entries(data_dir)) == 2
+
+    at.button(key="ask.hist.continue").click().run()
+    assert not at.exception
+    assert any("Loaded into the Conversation tab" in s.value for s in at.success)
+
+
 def test_password_gate(start):
     run, _ = start
     at = run(password="correct horse")

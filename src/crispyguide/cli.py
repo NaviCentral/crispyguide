@@ -291,18 +291,36 @@ def cmd_portfolio(settings, args) -> int:
 
 
 def cmd_ask(settings, args) -> int:
-    from .ask import agent, session
+    from .ask import agent, history, session
     from .ask.tools import Toolbox
     from .research.data import Dataset
 
+    data_dir = settings.data_dir
+    if args.history is not None:
+        for e in history.entries(data_dir, limit=args.history):
+            cost = "" if e["question_cost_cents"] is None else f"${e['question_cost_cents'] / 100:.2f}"
+            print(f"{e['id']:>5}  {e['asked_at'][:16].replace('T', ' ')}  {cost:>6}  "
+                  f"{e['question']}")
+        return 0
+    if args.favorites:
+        favs = history.favorites(data_dir)
+        if not favs:
+            print("no favourites yet; save one with cg ask --save \"...\"")
+        for f in favs:
+            last = (f["last_asked_at"] or "never")[:16].replace("T", " ")
+            print(f"{f['id']:>4}  last asked {last}  {f['title'] or f['question']}")
+        return 0
     try:
+        question = " ".join(args.question)
+        if args.favorite is not None:
+            question = history.favorite(data_dir, args.favorite)["question"]
         client = session.client_from_env()
         if args.setup:
-            state = agent.ensure(client, settings.data_dir)
+            state = agent.ensure(client, data_dir)
             print(f"agent {state['agent_id']} version {state['agent_version']}, "
                   f"environment {state['environment_id']}")
             return 0
-        if not args.question:
+        if not question:
             raise session.AskError("ask a question, for example: cg ask \"which sector ETF has "
                                    "the best 6-month return?\"")
         asker = session.Asker(client, Toolbox(Dataset(settings.lake), settings.data_dir),
@@ -314,8 +332,10 @@ def cmd_ask(settings, args) -> int:
             elif kind == "error":
                 print(f"  ! {detail}", file=sys.stderr, flush=True)
 
-        answer = asker.ask(" ".join(args.question), args.continue_session, progress)
-    except session.AskError as exc:
+        answer = asker.ask(question, args.continue_session, progress)
+        if args.save:
+            history.add_favorite(data_dir, question)
+    except (session.AskError, ValueError) as exc:
         log.error("%s", exc)
         return 2
     print(answer.text or "(no answer)")
@@ -462,6 +482,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="carry on an earlier conversation")
     p.add_argument("--setup", action="store_true",
                    help="create or update the agent only (also happens on first use)")
+    p.add_argument("--save", action="store_true", help="also save the question as a favourite")
+    p.add_argument("--favorite", type=int, metavar="ID",
+                   help="ask a saved favourite again, in a new conversation")
+    p.add_argument("--favorites", action="store_true", help="list saved favourites")
+    p.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
+                   help="list the last N questions asked (default 20)")
     p.set_defaults(fn=cmd_ask)
 
     p = sub.add_parser("web", help="start the web interface")

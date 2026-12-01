@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from synthetic import build_lake
 
-from crispyguide.ask import agent, session, tools
+from crispyguide.ask import agent, history, session, tools
 from crispyguide.ask.tools import Toolbox
 from crispyguide.portfolio import db
 from crispyguide.research import runs
@@ -220,11 +220,11 @@ def test_a_question_runs_its_tools_here_and_returns_the_answer(toolbox, tmp_path
     assert (answer.stop_reason, answer.cost_cents) == ("end_turn", 12)
     assert [c.name for c in answer.calls] == ["run_sql"] and "tool" in progress
 
-    logged = session.history(tmp_path)
-    assert logged[0]["question"] == "How many rows are in stocks?"
-    assert logged[0]["cost_cents"] == 12
+    logged = history.entries(tmp_path)
+    assert [(e["id"], e["question"], e["cost_cents"]) for e in logged] == [
+        (answer.ask_id, "How many rows are in stocks?", 12)]
     if os.name == "posix":
-        assert (tmp_path / "ask" / "history.jsonl").stat().st_mode & 0o777 == 0o600
+        assert history.path(tmp_path).stat().st_mode & 0o777 == 0o600
 
 
 def test_a_dropped_stream_catches_up_without_running_a_tool_twice(toolbox, tmp_path):
@@ -261,4 +261,65 @@ def test_follow_ups_reuse_the_conversation_and_report_the_cap(toolbox, tmp_path)
     answer = session.Asker(client, toolbox, tmp_path).ask("And since 2023?", session_id="sesn_9")
     assert client.beta.sessions.created == []
     assert answer.session_id == "sesn_9" and answer.stop_reason == "budget_reached"
-    assert json.loads((tmp_path / "ask" / "history.jsonl").read_text())["session_id"] == "sesn_9"
+    assert history.entries(tmp_path)[0]["session_id"] == "sesn_9"
+
+
+# ---------------------------------------------------------------- history and favourites
+
+
+def test_history_keeps_whole_answers_and_what_each_question_cost(toolbox, tmp_path):
+    first = session.Asker(fake_client([FakeStream([
+        SQL_CALL, idle("i1", "requires_action"), message("m1", "11,900 rows."),
+        usage("s1", 12), idle("i2", "end_turn")])]), toolbox, tmp_path).ask("Count stocks")
+    second = session.Asker(fake_client([FakeStream([
+        message("m2", "And 4,000 fund rows."), usage("s2", 20), idle("i3", "end_turn")])]),
+        toolbox, tmp_path).ask("And funds?", session_id=first.session_id)
+
+    row, again = history.load(tmp_path, first.ask_id)
+    assert again.text == "11,900 rows." and again.session_id == first.session_id
+    (title, table), = again.calls[0].output.tables
+    original = first.calls[0].output.tables[0][1]
+    assert title == "Query result" and table.values.tolist() == original.values.tolist()
+    assert again.calls[0].input == SQL_CALL.input
+
+    costs = {e["id"]: (e["cost_cents"], e["question_cost_cents"])
+             for e in history.entries(tmp_path)}
+    assert costs == {first.ask_id: (12, 12), second.ask_id: (20, 8)}
+    assert [q for q, _ in history.conversation(tmp_path, first.session_id)] == [
+        "Count stocks", "And funds?"]
+    assert [e["id"] for e in history.entries(tmp_path, search="fund rows")] == [second.ask_id]
+
+
+def test_the_old_log_is_imported_once(tmp_path):
+    old = tmp_path / "ask" / "history.jsonl"
+    old.parent.mkdir(parents=True)
+    old.write_text(json.dumps({
+        "asked_at": "2026-12-01T05:29:31+00:00", "session_id": "sesn_old",
+        "question": "Which sector did best?", "answer": "Health Care.",
+        "tools": [{"name": "run_sql", "input": {"sql": "SELECT 1"}, "error": False}],
+        "stop_reason": "end_turn", "cost_cents": 6}) + "\n")
+    entries = history.entries(tmp_path)
+    assert [(e["question"], e["cost_cents"]) for e in entries] == [("Which sector did best?", 6)]
+    assert not old.exists() and (old.parent / "history.jsonl.imported").exists()
+    assert history.load(tmp_path, entries[0]["id"])[1].calls[0].name == "run_sql"
+    assert len(history.entries(tmp_path)) == 1
+
+
+def test_favourites_can_be_saved_renamed_and_asked_again(toolbox, tmp_path):
+    fid = history.add_favorite(tmp_path, "  Which sector ETF led over 6 months? ")
+    assert history.add_favorite(tmp_path, "Which sector ETF led over 6 months?") == fid
+    assert history.is_favorite(tmp_path, "Which sector ETF led over 6 months?")
+    history.rename_favorite(tmp_path, fid, "Sector leaders")
+    (fav,) = history.favorites(tmp_path)
+    assert (fav["title"], fav["last_asked_at"]) == ("Sector leaders", None)
+
+    answer = session.Asker(fake_client([FakeStream([
+        message("m1", "Health Care."), idle("i1", "end_turn")])]), toolbox, tmp_path).ask(
+        history.favorite(tmp_path, fid)["question"])
+    (fav,) = history.favorites(tmp_path)
+    assert fav["last_ask_id"] == answer.ask_id and fav["last_asked_at"]
+
+    history.remove_favorite(tmp_path, fid)
+    assert history.favorites(tmp_path) == [] and len(history.entries(tmp_path)) == 1
+    with pytest.raises(ValueError):
+        history.add_favorite(tmp_path, "   ")

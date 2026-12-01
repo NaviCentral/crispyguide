@@ -224,10 +224,22 @@ call runs here, on the server, and only reads:
 Each answer shows the SQL and tables behind it, the conversation's cost so far
 and a link to its trace in the Claude Console. The agent has no built-in tools
 and its container has no network access. Each conversation has a hard spending
-cap (`CG_ASK_BUDGET_USD`, default $2); every question, answer and cost is logged
-in `data/ask/history.jsonl`. Questions, and what the tools return to Claude,
-including holdings when asked about the portfolio, are sent to Anthropic, which
-keeps each session's history until it is deleted.
+cap (`CG_ASK_BUDGET_USD`, default $2). Questions, and what the tools return to
+Claude, including holdings when asked about the portfolio, are sent to
+Anthropic, which keeps each session's history until it is deleted.
+
+The tab has three parts:
+
+- **Conversation**: ask, follow up, and star a question (☆) to keep it.
+- **Favorites**: saved questions, each with **Ask now** to ask it again in a
+  fresh conversation against the latest data, its last answer, and a title.
+- **History**: every question with its full answer (text, SQL and tables) and
+  what it cost, searchable; ask any of them again, save it as a favourite, or
+  carry its conversation on.
+
+History and favourites live in `data/ask/ask.db` (owner-only). From the command
+line: `cg ask --history`, `cg ask --favorites`, `cg ask --favorite ID` to ask one
+again, and `--save` to keep the question being asked.
 
 Set `ANTHROPIC_API_KEY` in `.env`. The agent is created on first use and
 updated in place whenever its instructions or tools change in

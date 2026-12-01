@@ -3,12 +3,11 @@
 The question goes to a Managed Agents session; whenever the agent calls a tool,
 the call runs here and its result goes back. A conversation can carry on over
 several questions, and each one has a dollar cap (CG_ASK_BUDGET_USD, default 2).
-Every question is logged with its answer and cost in <data dir>/ask/history.jsonl.
+Every question is saved with its full answer and cost in the history (history.py).
 """
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 import time
@@ -16,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import agent
+from . import agent, history
 from .tools import MAX_RESULT_CHARS, ToolOutput, Toolbox
 
 DEFAULT_BUDGET_USD = 2.0
@@ -44,6 +43,7 @@ class Answer:
     stop_reason: str = "end_turn"  # end_turn, budget_reached, retries_exhausted, terminated, timeout
     cost_cents: int | None = None  # the conversation so far, at list prices
     errors: list[str] = field(default_factory=list)
+    ask_id: int | None = None  # its entry in the history
 
 
 def configured() -> bool:
@@ -69,33 +69,6 @@ def budget_cents() -> int:
 def trace_url(session_id: str) -> str:
     workspace = os.environ.get("CG_ANTHROPIC_WORKSPACE") or "default"
     return f"https://platform.claude.com/workspaces/{workspace}/sessions/{session_id}"
-
-
-def _log(data_dir: Path, question: str, answer: Answer) -> None:
-    path = data_dir / "ask" / "history.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists() and os.name == "posix":
-        os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))  # questions may name holdings
-    record = {
-        "asked_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "session_id": answer.session_id,
-        "question": question,
-        "answer": answer.text,
-        "tools": [{"name": c.name, "input": c.input, "error": c.output.is_error}
-                  for c in answer.calls],
-        "stop_reason": answer.stop_reason,
-        "cost_cents": answer.cost_cents,
-    }
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record) + "\n")
-
-
-def history(data_dir: Path, limit: int = 50) -> list[dict]:
-    path = data_dir / "ask" / "history.jsonl"
-    if not path.exists():
-        return []
-    lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
-    return [json.loads(line) for line in reversed(lines) if line.strip()]
 
 
 def _cents(usage) -> int | None:
@@ -246,5 +219,5 @@ class Asker:
                 answer.cost_cents = _cents(sessions.retrieve(session_id=session_id).usage)
             except Exception:
                 pass
-        _log(self.data_dir, question, answer)
+        answer.ask_id = history.record(self.data_dir, question, answer)
         return answer
