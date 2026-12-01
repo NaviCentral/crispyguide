@@ -56,9 +56,14 @@ def test_each_variant_is_its_own_backtest(tmp_path):
 
 def test_workers_sharing_mapped_panels_match_one_process(tmp_path):
     build_lake(tmp_path / "lake")
-    grid = {"top_n": ["5", "10"], "sector_neutral": ["false", "true"], "min_mcap": ["300"]}
+    grid = {"top_n": ["5", "10"], "keep_rank": ["1x", "2x"], "min_mcap": ["300"]}
     one = sweep.run(tmp_path / "lake", tmp_path, "stock-factors", grid, workers=1)
     two = sweep.run(tmp_path / "lake", tmp_path, "stock-factors", grid, workers=2)
+    meta, table = sweep.load(tmp_path, two)
+    # Given as multiples of top_n, keep_rank is reported that way too.
+    assert set(table["keep_rank"]) == {"1x", "2x"}
+    assert {r["value"] for r in meta["summary"]["effects"]["keep_rank"]} == {"1x", "2x"}
+    assert sweep.format_p(0.0004) == "<0.001" and sweep.format_p(0.0312) == "0.031"
     assert not (tmp_path / "sweeps" / two / "shared").exists()  # cleaned up afterwards
     a = pd.read_parquet(tmp_path / "sweeps" / one / "returns.parquet")
     b = pd.read_parquet(tmp_path / "sweeps" / two / "returns.parquet")

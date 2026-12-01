@@ -87,6 +87,11 @@ def _show(value) -> str:
     return ",".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value)
 
 
+def format_p(p: float) -> str:
+    """A p-value to three places; the reshuffles can't resolve below 1 in 1,000."""
+    return "<0.001" if p < 0.001 else f"{p:.3f}"
+
+
 def expand(strategy: str, grid: dict[str, list[str]]) -> tuple[list[dict], int]:
     """Every valid, distinct combination as full parameter sets, and how many
     combinations were invalid (keep_rank below top_n, all factor weights zero...)."""
@@ -262,11 +267,20 @@ def _assemble(data, folder, strategy, grid, variants, got, failed, invalid, star
     bench, risk_free = funds[BENCHMARK], funds[RISK_FREE]
 
     default = strategies.params_dict(strategies.make(strategy))
+    # keep_rank given as multiples of top_n is shown that way, so its effect isn't
+    # mixed up with the effect of portfolio size.
+    relative = "keep_rank" in grid and all(v.endswith("x") for v in grid["keep_rank"])
+
+    def shown(name, params):
+        if name == "keep_rank" and relative:
+            return f"{params['keep_rank'] / params['top_n']:g}x"
+        return _show(params[name])
+
     rows = []
     for column, k in zip(ids, numbers):
         m = backtest.metrics(returns[column].astype("float64"), risk_free, bench)
         rows.append({
-            "id": column, **{name: _show(variants[k][name]) for name in grid},
+            "id": column, **{name: shown(name, variants[k]) for name in grid},
             "CAGR": m["CAGR"], "Volatility": m["Volatility"], "Sharpe ratio": m["Sharpe ratio"],
             "Max drawdown": m["Max drawdown"], "Beta to SPY": m["Beta to SPY"],
             "Turnover per year": got[k]["turnover"], "Costs per year": got[k]["costs"],
@@ -372,13 +386,14 @@ def describe(meta: dict) -> list[str]:
         lines.append(
             f"The default settings rank {default['sharpe_rank']:,} of {n:,} by Sharpe ratio "
             f"({default['Sharpe ratio']:.2f}); alpha {default['alpha']:+.1%} a year, "
-            f"t {default['alpha_t']:.1f}.")
+            f"t {default['alpha_t']:.1f}, p-value {format_p(default['p_alone'])} alone and "
+            f"{format_p(default['adjusted_p'])} as one of {n:,}.")
     settings = ", ".join(f"{k}={best[k]}" for k in meta["grid"])
     lines.append(
         f"Best by alpha t-statistic: {settings}. Alpha {best['alpha']:+.1%} a year, t "
         f"{best['alpha_t']:.1f}, Sharpe ratio {best['Sharpe ratio']:.2f}. Tested alone its "
-        f"p-value is {best['p_alone']:.3f}; as the best of {n:,} tries it is "
-        f"{best['adjusted_p']:.3f}.")
+        f"p-value is {format_p(best['p_alone'])}; as the best of {n:,} tries it is "
+        f"{format_p(best['adjusted_p'])}.")
     lines.append(
         f"{s['significant']:,} of {n:,} variants have alpha that is significant at 5% after "
         f"allowing for the number tried ({s['significant_alone']:,} would look significant "

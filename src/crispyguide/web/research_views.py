@@ -389,10 +389,13 @@ def _sweeps(strategy, settings) -> None:
     st.markdown(
         f"The best variant by alpha ({settings_text}) shows {best['alpha']:+.1%} a year "
         f"with a t-statistic of {best['alpha_t']:.1f}. Tested alone, its p-value is "
-        f"{best['p_alone']:.3f}; as the best of {n:,} tries it is "
-        f"**{best['adjusted_p']:.3f}**"
+        f"{sweep.format_p(best['p_alone'])}; as the best of {n:,} tries it is "
+        f"**{sweep.format_p(best['adjusted_p'])}**"
         + (", so it survives." if best["adjusted_p"] < 0.05 else
-           ", which luck alone would produce that often."))
+           ", which luck alone would produce that often.")
+        + (f" The default settings: alpha {default['alpha']:+.1%} a year, p-value "
+           f"{sweep.format_p(default['p_alone'])} alone and "
+           f"{sweep.format_p(default['adjusted_p'])} as one of {n:,}." if default else ""))
 
     markers = {"SPY": summary["spy"]["Sharpe ratio"]}
     if default:
