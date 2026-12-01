@@ -10,6 +10,7 @@ gets corrected.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -107,7 +108,15 @@ def _iso(value) -> str:
 def connect(data_dir: Path):
     """A connection in a transaction: committed on success, rolled back on error."""
     data_dir.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path(data_dir), timeout=30)
+    file = path(data_dir)
+    if os.name == "posix":
+        # Holdings are personal: owner-only, like .env. SQLite gives its -wal and
+        # -shm files the same permissions as the database.
+        if not file.exists():
+            os.close(os.open(file, os.O_CREAT | os.O_WRONLY, 0o600))
+        elif file.stat().st_mode & 0o077:
+            file.chmod(0o600)
+    con = sqlite3.connect(file, timeout=30)
     try:
         con.execute("PRAGMA foreign_keys = ON")
         con.execute("PRAGMA journal_mode = WAL")  # the web app and the CLI may overlap

@@ -1,4 +1,5 @@
 import math
+import os
 
 import pandas as pd
 import pytest
@@ -26,6 +27,15 @@ DESKTOP_EXPORT = (
 @pytest.fixture(scope="module")
 def dataset(tmp_path_factory):
     return build_lake(tmp_path_factory.mktemp("lake"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="file modes are a POSIX feature")
+def test_database_is_readable_by_its_owner_only(tmp_path):
+    db.create_account(tmp_path, "Webull")
+    assert db.path(tmp_path).stat().st_mode & 0o777 == 0o600
+    db.path(tmp_path).chmod(0o644)  # an older file, or a different umask
+    db.accounts(tmp_path)
+    assert db.path(tmp_path).stat().st_mode & 0o777 == 0o600
 
 
 # ---------------------------------------------------------------- importers
