@@ -110,6 +110,7 @@ def cmd_web(settings, args) -> int:
             "--server.address", args.host,
             "--server.port", str(args.port),
             "--server.headless", "true",
+            "--server.fileWatcherType", "none",  # deploys restart the service instead
             "--browser.gatherUsageStats", "false",
         ]
     )

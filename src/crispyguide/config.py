@@ -45,7 +45,10 @@ def load() -> Settings:
     load_dotenv()
     years = os.environ.get("SHARADAR_YEARS", "5").strip().lower()
     if years not in {"5", "10", "full"}:
-        raise SystemExit(f"SHARADAR_YEARS must be 5, 10 or full, not {years!r}")
+        # Don't echo long values: a key pasted onto the wrong line of .env would
+        # otherwise be written to the service logs on every restart.
+        shown = repr(years) if len(years) <= 8 else f"a {len(years)}-character value"
+        raise SystemExit(f"SHARADAR_YEARS must be 5, 10 or full, not {shown}")
     tables = os.environ.get("CG_TABLES", "").strip()
     return Settings(
         api_key=os.environ.get("SHARADAR_API_KEY", "").strip() or None,
