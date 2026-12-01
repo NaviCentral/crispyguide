@@ -3,13 +3,14 @@ Managed Agents client that plays back event streams."""
 
 import json
 import os
+from datetime import date
 from types import SimpleNamespace as NS
 
 import pandas as pd
 import pytest
 from synthetic import build_lake
 
-from crispyguide.ask import agent, history, session, tools
+from crispyguide.ask import agent, history, schedule, session, tools
 from crispyguide.ask.tools import Toolbox
 from crispyguide.portfolio import db
 from crispyguide.research import runs
@@ -326,3 +327,97 @@ def test_favourites_can_be_saved_renamed_and_asked_again(toolbox, tmp_path):
     assert history.favorites(tmp_path) == [] and len(history.entries(tmp_path)) == 1
     with pytest.raises(ValueError):
         history.add_favorite(tmp_path, "   ")
+
+
+# ---------------------------------------------------------------- scheduled favourites
+
+
+def test_schedules_read_from_the_command_line_and_fall_on_the_right_days():
+    assert [schedule.parse(w) for w in ("Monday", "fri", "daily", "monthly", "off")] == [
+        "mon", "fri", "daily", "monthly", None]
+    with pytest.raises(ValueError):
+        schedule.parse("weekly")
+    sunday, monday, tuesday = date(2026, 11, 29), date(2026, 11, 30), date(2026, 12, 1)
+    assert schedule.occurs("daily", monday) and not schedule.occurs("daily", sunday)
+    assert schedule.occurs("mon", monday) and not schedule.occurs("mon", tuesday)
+    # November 2026 starts on a Sunday, so its first trading day is Monday the 2nd.
+    assert [d for d in range(1, 8) if schedule.occurs("monthly", date(2026, 11, d))] == [2]
+
+
+def test_a_scheduled_favourite_is_asked_once_each_due_day_from_a_new_close(toolbox, tmp_path):
+    fid = history.add_favorite(tmp_path, "Which sector ETF led this week?")
+    history.set_schedule(tmp_path, fid, "mon")
+    fail = []
+
+    def ask(question):
+        if fail:
+            raise session.AskError(fail.pop())
+        return session.Asker(fake_client([FakeStream([
+            message("m1", "Health Care."), usage("s1", 7), idle("i1", "end_turn")])]),
+            toolbox, tmp_path).ask(question, scheduled=True)
+
+    def run(day, close):
+        return [o.status for o in schedule.run_due(
+            tmp_path, date.fromisoformat(close), ask, date.fromisoformat(day))]
+
+    assert run("2026-11-29", "2026-11-27") == []  # Sunday: not its day
+    assert run("2026-11-30", "2026-11-27") == ["asked"]  # Monday
+    assert run("2026-11-30", "2026-11-27") == []  # the same morning again: already answered
+    assert run("2026-12-01", "2026-11-30") == []  # Tuesday
+    # The next Monday's update failed, so there's no new close: it waits a day.
+    assert run("2026-12-07", "2026-11-27") == ["waiting"]
+    assert run("2026-12-08", "2026-12-07") == ["asked"]
+    assert run("2026-12-09", "2026-12-08") == []
+    # A failure is tried again the next morning.
+    fail.append("the API is down")
+    assert run("2026-12-14", "2026-12-11") == ["failed"]
+    assert run("2026-12-15", "2026-12-14") == ["asked"]
+
+    asked = history.entries(tmp_path)
+    assert len(asked) == 3 and all(e["scheduled"] for e in asked)
+    (fav,) = history.favorites(tmp_path)
+    assert fav["last_scheduled"] == 1 and fav["schedule"] == "mon"
+
+    # Turning the schedule off drops anything still waiting.
+    assert run("2026-12-21", "2026-12-14") == ["waiting"]
+    history.set_schedule(tmp_path, fid, None)
+    assert run("2026-12-22", "2026-12-21") == []
+    history.set_schedule(tmp_path, fid, "daily")
+    assert run("2026-12-22", "2026-12-21") == ["asked"]
+
+
+def test_a_version_2_history_gains_schedules(tmp_path):
+    import sqlite3
+
+    history.path(tmp_path).parent.mkdir(parents=True)
+    con = sqlite3.connect(history.path(tmp_path))
+    con.executescript("""
+        CREATE TABLE asks (id INTEGER PRIMARY KEY, asked_at TEXT NOT NULL,
+            session_id TEXT NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL,
+            stop_reason TEXT NOT NULL, cost_cents INTEGER, question_cost_cents INTEGER,
+            calls TEXT NOT NULL);
+        CREATE INDEX asks_by_session ON asks (session_id, id);
+        CREATE TABLE favorites (id INTEGER PRIMARY KEY, title TEXT,
+            question TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+        INSERT INTO asks VALUES (1, '2026-12-01T05:29:31+00:00', 's', 'Q?', 'A.', 'end_turn',
+            6, 6, '[]');
+        INSERT INTO favorites VALUES (1, NULL, 'Q?', '2026-12-01T06:00:00+00:00');
+        PRAGMA user_version = 2;
+    """)
+    con.close()
+    assert history.entries(tmp_path)[0]["scheduled"] == 0
+    history.set_schedule(tmp_path, 1, "fri")
+    assert history.favorites(tmp_path)[0]["schedule"] == "fri"
+
+
+def test_favourites_are_scheduled_from_the_command_line(tmp_path, monkeypatch):
+    from crispyguide import cli
+
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    fid = history.add_favorite(tmp_path, "How did my holdings do this week?")
+    assert cli.main(["ask", "--schedule", str(fid), "Friday"]) == 0
+    assert history.favorite(tmp_path, fid)["schedule"] == "fri"
+    assert cli.main(["ask", "--schedule", str(fid), "fortnightly"]) == 2
+    assert cli.main(["ask", "--schedule", str(fid), "off"]) == 0
+    assert history.favorite(tmp_path, fid)["schedule"] is None

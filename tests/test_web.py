@@ -194,6 +194,12 @@ def test_ask_favourites_and_history(start, monkeypatch):
     assert at.button(key="ask.star.0").disabled  # starred
 
     fid = history.favorites(data_dir)[0]["id"]
+    at.selectbox(key=f"ask.fav.when.{fid}").set_value("mon")
+    at.button(key=f"ask.fav.save.{fid}").click().run()
+    assert not at.exception
+    assert history.favorites(data_dir)[0]["schedule"] == "mon"
+    assert any("Scheduled: every Monday" in c.value for c in at.caption)
+
     at.button(key=f"ask.fav.run.{fid}").click().run()
     assert not at.exception
     assert any("Answer 2." in m.value for m in at.markdown)
@@ -202,6 +208,37 @@ def test_ask_favourites_and_history(start, monkeypatch):
     at.button(key="ask.hist.continue").click().run()
     assert not at.exception
     assert any("Loaded into the Conversation tab" in s.value for s in at.success)
+
+
+def _quarters(at) -> tuple[pd.DataFrame, dict]:
+    """The Ticker tab's quarterly table and its column settings, by column name."""
+    for table in at.dataframe:
+        columns = json.loads(table.proto.columns or "{}")
+        if "fiscalperiod" in columns:
+            return table.value, columns
+    raise AssertionError("no quarterly results table")
+
+
+@pytest.mark.parametrize("symbol, unit, revenue, note", [
+    ("S00", "USD M", 10_000, False),  # $10 billion a quarter, in millions
+    ("S05", "USD K", 100_000, True),  # reports at 30 to the dollar; $100 million, in thousands
+])
+def test_ticker_tab_names_units_and_separates_thousands(start, symbol, unit, revenue, note):
+    run, _ = start
+    at = run()
+    by_label(at.text_input, "Ticker").set_value(symbol).run()
+    assert not at.exception
+    frame, columns = _quarters(at)
+    assert columns["revenue"]["label"] == f"Revenue ({unit})"
+    assert columns["revenue"]["type_config"]["format"] == "%,.0f"
+    assert columns["eps"]["label"] == "EPS (USD)"
+    assert columns["fxusd"]["hidden"] is True
+    assert frame["revenue"].iloc[0] == pytest.approx(revenue)
+    assert frame["eps"].iloc[0] == pytest.approx(1.25)  # converted to dollars
+    assert any(f"{unit} is" in c.value for c in at.caption)
+    assert any("another currency" in c.value for c in at.caption) == note
+    assert any(layer.get("encoding", {}).get("y", {}).get("axis", {}).get("format") == "$,.2~f"
+               for spec in chart_specs(at) for layer in spec.get("layer", []))  # the price
 
 
 def test_password_gate(start):

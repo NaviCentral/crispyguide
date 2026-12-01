@@ -55,12 +55,14 @@ def _end_labels(long: pd.DataFrame, min_gap: float = 0.08) -> alt.Chart:
 
 
 def lines(
-    long: pd.DataFrame, colors: dict[str, str], y_title: str, y_format: str, height: int = 320
+    long: pd.DataFrame, colors: dict[str, str], y_title: str, y_format: str, height: int = 320,
+    tooltip_format: str | None = None,
 ) -> alt.LayerChart:
     """Line chart with a legend, end labels (up to four lines) and a hover crosshair.
 
     `long` has columns date, series, value. `colors` maps each series to its color,
     in legend order; a series keeps its color however many others are shown.
+    Axis labels use `y_format`, the hover readout `tooltip_format` (default the same).
     """
     order = list(colors)
     scale = alt.Scale(domain=order, range=[colors[s] for s in order])
@@ -89,7 +91,8 @@ def lines(
             x="date:T",
             opacity=alt.condition(hover, alt.value(1), alt.value(0)),
             tooltip=[alt.Tooltip("date:T", title="Date")]
-            + [alt.Tooltip(f"{keys[s]}:Q", title=s, format=y_format) for s in order],
+            + [alt.Tooltip(f"{keys[s]}:Q", title=s, format=tooltip_format or y_format)
+               for s in order],
         )
         .add_params(hover),
     ]

@@ -79,6 +79,15 @@ def synthetic_tables(fund_drift=0.0004):
                  "debt": 2e8, "cashneq": 1e8, "equity": rng.uniform(2e8, 1e9),
                  "gp": rng.uniform(1e8, 5e8), "assets": 1e9}
             )
+            # Quarterly results for the Ticker tab: S00 is large, S05 reports at 30 to the
+            # dollar. Fixed numbers, so the random draws above stay as they were.
+            size, fx = (1e10 if k == 0 else 1e8), (30.0 if k == 5 else 1.0)
+            fundamentals.append(
+                {"ticker": ticker, "dimension": "ARQ", "calendardate": q,
+                 "date": q + pd.Timedelta(days=35), "fiscalperiod": f"{q.year}-Q{q.quarter}",
+                 "revenue": size * fx, "netinc": 0.1 * size * fx, "eps": 1.25 * fx,
+                 "fcf": 0.08 * size * fx, "debt": 2e8 * fx, "equity": 5e8 * fx, "fxusd": fx}
+            )
         tickers.append({"table": "stocks", "ticker": ticker, "name": f"Stock {k}",
                         "exchange": "NYSE", "category": "Domestic Common Stock",
                         "sector": SECTORS[k % 4], "industry": "Things",

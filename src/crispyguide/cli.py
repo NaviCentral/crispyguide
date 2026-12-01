@@ -77,6 +77,13 @@ def cmd_schedule(settings, args) -> int:
         from .portfolio import sync
 
         sync.sync_all(settings.data_dir)
+        # Then the favourites due today, against fresh data and holdings.
+        try:
+            from .ask import schedule
+
+            schedule.run(settings)
+        except Exception:
+            log.exception("scheduled questions crashed; they stay due for tomorrow")
 
 
 def cmd_serve_lake(settings, args) -> int:
@@ -291,7 +298,7 @@ def cmd_portfolio(settings, args) -> int:
 
 
 def cmd_ask(settings, args) -> int:
-    from .ask import agent, history, session
+    from .ask import agent, history, schedule, session
     from .ask.tools import Toolbox
     from .research.data import Dataset
 
@@ -299,8 +306,9 @@ def cmd_ask(settings, args) -> int:
     if args.history is not None:
         for e in history.entries(data_dir, limit=args.history):
             cost = "" if e["question_cost_cents"] is None else f"${e['question_cost_cents'] / 100:.2f}"
+            by = "  (scheduled)" if e["scheduled"] else ""
             print(f"{e['id']:>5}  {e['asked_at'][:16].replace('T', ' ')}  {cost:>6}  "
-                  f"{e['question']}")
+                  f"{e['question']}{by}")
         return 0
     if args.favorites:
         favs = history.favorites(data_dir)
@@ -308,8 +316,24 @@ def cmd_ask(settings, args) -> int:
             print("no favourites yet; save one with cg ask --save \"...\"")
         for f in favs:
             last = (f["last_asked_at"] or "never")[:16].replace("T", " ")
-            print(f"{f['id']:>4}  last asked {last}  {f['title'] or f['question']}")
+            print(f"{f['id']:>4}  last asked {last}  {schedule.describe(f['schedule']):<31}"
+                  f"  {f['title'] or f['question']}")
         return 0
+    if args.schedule:
+        try:
+            fid, when = int(args.schedule[0]), schedule.parse(args.schedule[1])
+            history.set_schedule(data_dir, fid, when)
+        except ValueError as exc:
+            log.error("%s", exc)
+            return 2
+        print(f"favourite {fid}: {schedule.describe(when)}"
+              + (" (asked after the morning update)" if when else ""))
+        return 0
+    if args.run_due:
+        outcomes = schedule.run(settings)
+        if not outcomes:
+            print("nothing due")
+        return 1 if any(o.status == "failed" for o in outcomes) else 0
     try:
         question = " ".join(args.question)
         if args.favorite is not None:
@@ -411,7 +435,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("validate", help="run data health checks").set_defaults(fn=cmd_validate)
 
-    p = sub.add_parser("schedule", help="run `update` every day at a set local time")
+    p = sub.add_parser("schedule", help="every day at a set local time: update the lake, sync "
+                                        "brokers, ask scheduled favourites")
     p.add_argument("--at", default="06:30", metavar="HH:MM")
     p.set_defaults(fn=cmd_schedule)
 
@@ -486,6 +511,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--favorite", type=int, metavar="ID",
                    help="ask a saved favourite again, in a new conversation")
     p.add_argument("--favorites", action="store_true", help="list saved favourites")
+    p.add_argument("--schedule", nargs=2, metavar=("ID", "WHEN"),
+                   help="have the morning scheduler ask favourite ID: daily, a weekday such as "
+                        "monday, monthly (first trading day), or off")
+    p.add_argument("--run-due", action="store_true",
+                   help="ask the scheduled favourites that are due now, as the scheduler does")
     p.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                    help="list the last N questions asked (default 20)")
     p.set_defaults(fn=cmd_ask)

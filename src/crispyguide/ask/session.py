@@ -100,11 +100,13 @@ class Asker:
         )
         return session.id
 
-    def ask(self, question: str, session_id: str | None = None, progress=None) -> Answer:
+    def ask(self, question: str, session_id: str | None = None, progress=None,
+            scheduled: bool = False) -> Answer:
         """Ask a question, in a new conversation or one already open.
 
         `progress(kind, detail)` is called as the agent works: ("tool", name),
-        ("text", chunk), ("error", message).
+        ("text", chunk), ("error", message). `scheduled` marks it in the history
+        as asked by the scheduler.
         """
         session_id = session_id or self._new_session(question)
         answer = Answer(session_id=session_id, text="")
@@ -219,5 +221,5 @@ class Asker:
                 answer.cost_cents = _cents(sessions.retrieve(session_id=session_id).usage)
             except Exception:
                 pass
-        answer.ask_id = history.record(self.data_dir, question, answer)
+        answer.ask_id = history.record(self.data_dir, question, answer, scheduled)
         return answer

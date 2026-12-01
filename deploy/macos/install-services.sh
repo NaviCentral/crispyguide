@@ -12,7 +12,7 @@
 #   com.crispyguide.web        web UI           port 8501
 #   com.crispyguide.lake       lake file server port 8502
 #   com.crispyguide.jupyter    JupyterLab       port 8888
-#   com.crispyguide.scheduler  daily update at 06:30 local time
+#   com.crispyguide.scheduler  06:30 local: update, broker sync, scheduled questions
 #
 # It also adds /etc/sudoers.d/crispyguide, which lets [user] restart exactly
 # these four services (and nothing else) so deploys can pick up new code.

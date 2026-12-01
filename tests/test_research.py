@@ -66,7 +66,8 @@ def test_stock_ranks_ignore_everything_after_the_signal_date(tmp_path, dataset):
         for column in ("close", "closeadj", "closeunadj", "marketcap"):
             if column in frame:
                 frame.loc[later, column] *= 3
-    late = tables["fundamentals"].groupby("ticker").tail(1).copy()
+    fundamentals = tables["fundamentals"]
+    late = fundamentals[fundamentals["dimension"] == "ART"].groupby("ticker").tail(1).copy()
     late["calendardate"] = signal
     late["date"] = signal + pd.Timedelta(days=1)
     late["ebit"] = late["gp"] = 1e12

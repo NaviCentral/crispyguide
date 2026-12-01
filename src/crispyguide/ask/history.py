@@ -19,7 +19,7 @@ import pandas as pd
 
 from .tools import ToolOutput
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # A question's own cost, where only the conversation's running total was kept:
 # the total after it, less the total after the question before it.
 FILL_QUESTION_COSTS = """
@@ -28,8 +28,9 @@ UPDATE asks SET question_cost_cents = cost_cents - coalesce(
     0)
 WHERE question_cost_cents IS NULL AND cost_cents IS NOT NULL
 """
+# The current tables, for a new database.
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS asks (
+CREATE TABLE asks (
     id                  INTEGER PRIMARY KEY,
     asked_at            TEXT NOT NULL,
     session_id          TEXT NOT NULL,
@@ -38,16 +39,29 @@ CREATE TABLE IF NOT EXISTS asks (
     stop_reason         TEXT NOT NULL,
     cost_cents          INTEGER,  -- the whole conversation so far
     question_cost_cents INTEGER,  -- this question alone, where known
-    calls               TEXT NOT NULL  -- JSON: each tool call with its output and tables
+    calls               TEXT NOT NULL,  -- JSON: each tool call with its output and tables
+    scheduled           INTEGER NOT NULL DEFAULT 0  -- asked by the scheduler, not a person
 );
-CREATE INDEX IF NOT EXISTS asks_by_session ON asks (session_id, id);
-CREATE TABLE IF NOT EXISTS favorites (
-    id         INTEGER PRIMARY KEY,
-    title      TEXT,
-    question   TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL
+CREATE INDEX asks_by_session ON asks (session_id, id);
+CREATE TABLE favorites (
+    id             INTEGER PRIMARY KEY,
+    title          TEXT,
+    question       TEXT NOT NULL UNIQUE,
+    created_at     TEXT NOT NULL,
+    schedule       TEXT,  -- when the scheduler asks it (schedule.py); NULL for never
+    due_on         TEXT,  -- the last day it fell due
+    done_on        TEXT,  -- the due day its last scheduled answer was for
+    answered_close TEXT   -- the latest close when the scheduler last asked it
 );
 """
+# Changes to bring an older database up to date, by the version they arrive in.
+MIGRATIONS = {
+    3: ["ALTER TABLE asks ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE favorites ADD COLUMN schedule TEXT",
+        "ALTER TABLE favorites ADD COLUMN due_on TEXT",
+        "ALTER TABLE favorites ADD COLUMN done_on TEXT",
+        "ALTER TABLE favorites ADD COLUMN answered_close TEXT"],
+}
 
 
 def path(data_dir: Path) -> Path:
@@ -74,9 +88,13 @@ def connect(data_dir: Path):
         con.execute("PRAGMA journal_mode = WAL")
         version = con.execute("PRAGMA user_version").fetchone()[0]
         if version < SCHEMA_VERSION:
-            con.executescript(SCHEMA)
-            if version < 1:
+            if version == 0:
+                con.executescript(SCHEMA)
                 _import_old_log(con, data_dir)
+            else:
+                for upgrade in range(version + 1, SCHEMA_VERSION + 1):
+                    for statement in MIGRATIONS.get(upgrade, []):
+                        con.execute(statement)
             con.execute(FILL_QUESTION_COSTS)  # version 2
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             con.commit()
@@ -117,7 +135,7 @@ def _frame(text: str) -> pd.DataFrame:
     return pd.read_json(io.StringIO(text), orient="split")
 
 
-def record(data_dir: Path, question: str, answer) -> int:
+def record(data_dir: Path, question: str, answer, scheduled: bool = False) -> int:
     """Save an answered question; returns its history id."""
     calls = [
         {"name": c.name, "input": c.input, "is_error": c.output.is_error, "seconds": c.seconds,
@@ -133,9 +151,9 @@ def record(data_dir: Path, question: str, answer) -> int:
             alone = answer.cost_cents - (before or 0)
         cur = con.execute(
             "INSERT INTO asks (asked_at, session_id, question, answer, stop_reason, cost_cents, "
-            "question_cost_cents, calls) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "question_cost_cents, calls, scheduled) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (_now(), answer.session_id, question, answer.text, answer.stop_reason,
-             answer.cost_cents, alone, json.dumps(calls)))
+             answer.cost_cents, alone, json.dumps(calls), int(scheduled)))
         return cur.lastrowid
 
 
@@ -144,7 +162,7 @@ def entries(data_dir: Path, search: str = "", limit: int = 200) -> list[dict]:
     with connect(data_dir) as con:
         rows = con.execute(
             "SELECT id, asked_at, session_id, question, stop_reason, cost_cents, "
-            "question_cost_cents FROM asks WHERE question LIKE ? OR answer LIKE ? "
+            "question_cost_cents, scheduled FROM asks WHERE question LIKE ? OR answer LIKE ? "
             "ORDER BY id DESC LIMIT ?",
             (f"%{search}%", f"%{search}%", limit)).fetchall()
     return [dict(r) for r in rows]
@@ -182,14 +200,15 @@ def conversation(data_dir: Path, session_id: str) -> list[tuple[str, object]]:
 # ---------------------------------------------------------------- favourites
 
 
-def favorites(data_dir: Path) -> list[dict]:
-    """Saved questions with when each was last asked, alphabetical by title."""
+def favorites(data_dir: Path, scheduled_only: bool = False) -> list[dict]:
+    """Saved questions with their last answer, alphabetical by title."""
     with connect(data_dir) as con:
         rows = con.execute(
-            "SELECT f.id, f.title, f.question, f.created_at, "
-            "(SELECT max(a.id) FROM asks a WHERE a.question = f.question) AS last_ask_id, "
-            "(SELECT max(a.asked_at) FROM asks a WHERE a.question = f.question) AS last_asked_at "
-            "FROM favorites f ORDER BY lower(coalesce(f.title, f.question))").fetchall()
+            "SELECT f.*, a.id AS last_ask_id, a.asked_at AS last_asked_at, "
+            "a.scheduled AS last_scheduled FROM favorites f LEFT JOIN asks a "
+            "ON a.id = (SELECT max(b.id) FROM asks b WHERE b.question = f.question) "
+            + ("WHERE f.schedule IS NOT NULL " if scheduled_only else "")
+            + "ORDER BY lower(coalesce(f.title, f.question))").fetchall()
     return [dict(r) for r in rows]
 
 
@@ -229,3 +248,26 @@ def remove_favorite(data_dir: Path, favorite_id: int) -> None:
     """Remove a favourite. Its past answers stay in the history."""
     with connect(data_dir) as con:
         con.execute("DELETE FROM favorites WHERE id = ?", (favorite_id,))
+
+
+def set_schedule(data_dir: Path, favorite_id: int, schedule: str | None) -> None:
+    """When the scheduler asks a favourite (a code from schedule.SCHEDULES), or None for never.
+
+    Anything still waiting from the old schedule is dropped; the new one starts at its
+    next occurrence, which is today if the scheduler hasn't run yet.
+    """
+    favorite(data_dir, favorite_id)  # raises if there's no such favourite
+    with connect(data_dir) as con:
+        con.execute("UPDATE favorites SET schedule = ?, done_on = due_on WHERE id = ?",
+                    (schedule, favorite_id))
+
+
+def mark_due(data_dir: Path, favorite_id: int, day: str) -> None:
+    with connect(data_dir) as con:
+        con.execute("UPDATE favorites SET due_on = ? WHERE id = ?", (day, favorite_id))
+
+
+def mark_answered(data_dir: Path, favorite_id: int, close: str) -> None:
+    with connect(data_dir) as con:
+        con.execute("UPDATE favorites SET done_on = due_on, answered_close = ? WHERE id = ?",
+                    (close, favorite_id))

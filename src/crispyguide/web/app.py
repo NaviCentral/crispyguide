@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from crispyguide import config, store, validate
-from crispyguide.web import ask_views, portfolio_views, research_views
+from crispyguide.web import ask_views, portfolio_views, research_views, ticker_views
 
 st.set_page_config(page_title="crispyguide", layout="wide")
 settings = config.load()
@@ -99,39 +99,7 @@ with health_tab:
             st.error(text)
 
 with ticker_tab:
-    price_tables = [t for t in ("stocks", "funds") if t in tables]
-    symbol = st.text_input("Ticker", value="AAPL").strip().upper()
-    if symbol and price_tables:
-        union = " UNION ALL ".join(
-            f"SELECT date, closeadj FROM {t} WHERE ticker = $t" for t in price_tables
-        )
-        prices = con.execute(f"{union} ORDER BY date", {"t": symbol}).df()
-        if prices.empty:
-            st.warning(f"No prices for {symbol}.")
-        else:
-            if "tickers" in tables:
-                info = con.execute(
-                    "SELECT name, exchange, sector, industry, isdelisted FROM tickers "
-                    "WHERE ticker = $t LIMIT 1",
-                    {"t": symbol},
-                ).fetchone()
-                if info:
-                    parts = [info[0] + (" (delisted)" if info[4] == "Y" else ""), *info[1:4]]
-                    st.caption(" · ".join(p for p in parts if p))
-            st.subheader("Adjusted close (USD)")
-            st.line_chart(prices, x="date", y="closeadj", x_label="", y_label="")
-            if "fundamentals" in tables:
-                st.subheader("Quarterly fundamentals, as reported")
-                st.caption("`date` is the filing date: the first day the row was public.")
-                st.dataframe(
-                    con.execute(
-                        "SELECT date, fiscalperiod, revenue, netinc, eps, fcf, debt, equity "
-                        "FROM fundamentals WHERE ticker = $t AND dimension = 'ARQ' "
-                        "ORDER BY date DESC LIMIT 12",
-                        {"t": symbol},
-                    ).df(),
-                    hide_index=True,
-                )
+    ticker_views.ticker_tab(con, tables)
 
 with sql_tab:
     st.caption("Read-only. Tables: " + ", ".join(sorted(tables)))

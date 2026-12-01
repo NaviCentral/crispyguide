@@ -6,7 +6,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
-from crispyguide.ask import history, session
+from crispyguide.ask import history, schedule, session
 from crispyguide.ask.tools import Toolbox
 
 TOOL_LABELS = {
@@ -174,10 +174,14 @@ def _conversation(settings, data) -> None:
 # ---------------------------------------------------------------- favourites
 
 
+def _asked(row: dict) -> str:
+    by = " by the scheduler" if row["scheduled"] else ""
+    return f"Asked {_when(row['asked_at'])}{by} · this question {_dollars(row['question_cost_cents'])}"
+
+
 def _show_stored(settings, ask_id: int, key: str) -> None:
     row, answer = history.load(settings.data_dir, ask_id)
-    st.caption(f"Asked {_when(row['asked_at'])} · this question "
-               f"{_dollars(row['question_cost_cents'])}")
+    st.caption(_asked(row))
     _render_answer(answer)
     if st.button("Continue this conversation", key=f"{key}.continue.{ask_id}"):
         _load_conversation(settings.data_dir, row["session_id"])
@@ -207,8 +211,14 @@ def _favorites(settings, data) -> None:
                 c1.markdown(f"**{fav['title']}**  \n{fav['question']}")
             else:
                 c1.markdown(f"**{fav['question']}**")
-            c1.caption(f"Last asked {_when(fav['last_asked_at'])}" if fav["last_asked_at"]
-                       else "Not asked yet")
+            every = schedule.describe(fav["schedule"])
+            notes = [f"Scheduled: {every[:1].lower()}{every[1:]}"] if fav["schedule"] else []
+            if fav["last_asked_at"]:
+                by = " by the scheduler" if fav["last_scheduled"] else ""
+                notes.append(f"Last asked {_when(fav['last_asked_at'])}{by}")
+            else:
+                notes.append("Not asked yet")
+            c1.caption(" · ".join(notes))
             if c2.button("Ask now", key=f"ask.fav.run.{fid}", type="primary", width="stretch"):
                 answer = _run(settings, data, fav["question"])  # a fresh conversation
                 if answer is not None:
@@ -217,8 +227,18 @@ def _favorites(settings, data) -> None:
             with c3.popover("Edit", width="stretch", key=f"ask.fav.edit.{fid}"):
                 title = st.text_input("Title", value=fav["title"] or "",
                                       key=f"ask.fav.title.{fid}")
-                if st.button("Save title", key=f"ask.fav.rename.{fid}"):
+                choices = [None, *schedule.SCHEDULES]
+                when = st.selectbox(
+                    "Ask automatically", choices, index=choices.index(fav["schedule"]),
+                    format_func=schedule.describe, key=f"ask.fav.when.{fid}",
+                    help="Asked each morning after the data update, once there's a new close, "
+                         "in a fresh conversation capped at "
+                         f"${session.budget_cents() / 100:.2f}. Answers appear here and in "
+                         "History.")
+                if st.button("Save", key=f"ask.fav.save.{fid}"):
                     history.rename_favorite(data_dir, fid, title)
+                    if when != fav["schedule"]:
+                        history.set_schedule(data_dir, fid, when)
                     st.rerun()
                 if st.button("Remove from Favorites", key=f"ask.fav.remove.{fid}",
                              help="Its past answers stay in the history."):
@@ -247,15 +267,15 @@ def _history(settings, data) -> None:
     if not items:
         st.caption("Nothing matches." if search else "No questions asked yet.")
         return
-    labels = {e["id"]: f"{_when(e['asked_at'])} · {e['question'][:100]}" for e in items}
+    labels = {e["id"]: f"{_when(e['asked_at'])} · {'scheduled · ' if e['scheduled'] else ''}"
+                       f"{e['question'][:100]}" for e in items}
     if st.session_state.get("ask.hist.pick") not in labels:
         st.session_state.pop("ask.hist.pick", None)
     picked = st.selectbox(f"Question ({len(items)} shown, newest first)", list(labels),
                           format_func=labels.get, key="ask.hist.pick")
     row, answer = history.load(data_dir, picked)
     st.markdown(f"**{row['question']}**")
-    st.caption(f"Asked {_when(row['asked_at'])} · this question "
-               f"{_dollars(row['question_cost_cents'])}")
+    st.caption(_asked(row))
     c1, c2, c3 = st.columns(3)
     if c1.button("Ask again", key="ask.hist.again", type="primary", width="stretch",
                  help="A fresh conversation, against the latest data."):

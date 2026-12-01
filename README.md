@@ -53,8 +53,9 @@ with nobody logged in, and restart if they crash.
    `sudo bash /Users/quant/crispyguide/deploy/macos/install-services.sh quant`
 5. As `quant`, the first load: `cd ~/crispyguide && .venv/bin/cg backfill`
 
-After that the scheduler reloads changed tables every day at 06:30 local time,
-and each deploy restarts the services. Logs are in `~/crispyguide/logs/`.
+After that the scheduler runs every day at 06:30 local time: it reloads changed
+tables, syncs broker accounts, then asks any favourite questions scheduled for
+that day. Each deploy restarts the services. Logs are in `~/crispyguide/logs/`.
 
 | Service | Address |
 |---|---|
@@ -233,13 +234,24 @@ The tab has three parts:
 - **Conversation**: ask, follow up, and star a question (☆) to keep it.
 - **Favorites**: saved questions, each with **Ask now** to ask it again in a
   fresh conversation against the latest data, its last answer, and a title.
+  Under **Edit**, **Ask automatically** has the morning scheduler ask it every
+  trading day, on one weekday, or on the first trading day of each month.
 - **History**: every question with its full answer (text, SQL and tables) and
   what it cost, searchable; ask any of them again, save it as a favourite, or
   carry its conversation on.
 
+A scheduled favourite is asked after the morning update, but only once there's
+a close it hasn't been answered from: on a market holiday, or when the update
+fails, it waits for the next new close instead of answering from stale data. A
+day the scheduler wasn't running is skipped, not caught up. Each scheduled
+answer is a fresh conversation under the same cap, costs what asking by hand
+would, and appears in Favorites and History marked as scheduled.
+
 History and favourites live in `data/ask/ask.db` (owner-only). From the command
 line: `cg ask --history`, `cg ask --favorites`, `cg ask --favorite ID` to ask one
-again, and `--save` to keep the question being asked.
+again, `--save` to keep the question being asked, `cg ask --schedule ID WHEN`
+(`daily`, a weekday such as `monday`, `monthly`, or `off`), and `cg ask --run-due`
+to ask whatever is due now, as the scheduler would.
 
 Set `ANTHROPIC_API_KEY` in `.env`. The agent is created on first use and
 updated in place whenever its instructions or tools change in
@@ -253,7 +265,7 @@ updated in place whenever its instructions or tools change in
 | `cg update` | Reload tables Sharadar has republished, then validate |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Run `update` daily |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, scheduled favourites |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
 | `cg strategies` | List strategies and their parameters |
