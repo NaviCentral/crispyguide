@@ -10,8 +10,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from crispyguide.portfolio import db, importers
+from crispyguide.portfolio import db, importers, sync
 from crispyguide.portfolio import holdings as holdings_mod
+from crispyguide.portfolio.brokers import AuthorizationRequired, BrokerError
 from crispyguide.portfolio import risk as risk_mod
 from crispyguide.portfolio import trades as trade_lists
 from crispyguide.research import backtest
@@ -67,10 +68,17 @@ def _risk(_data: Dataset, _current, key: str):
 
 def portfolio_tab(settings, data: Dataset, strategy) -> None:
     data_dir = settings.data_dir
+    flash = st.session_state.pop("portfolio.flash", None)
+    if flash:
+        st.success(flash)
     accounts = db.accounts(data_dir)
     if accounts.empty:
-        st.info("No accounts yet. Create one for your Webull account, then record its holdings "
-                "under Import.")
+        if sync.configured_brokers():
+            st.info("No accounts yet. Sync from your broker to bring them in.")
+            _broker_panel(data_dir, "first")
+        else:
+            st.info("No accounts yet. Create one for your Webull account, then record its "
+                    "holdings under Import.")
         _new_account_form(data_dir, "first")
         return
     name = st.selectbox("Account", accounts["name"].tolist(), key="portfolio.account")
@@ -98,6 +106,56 @@ def _empty(current) -> bool:
     return current.since is None and current.trades_applied == 0
 
 
+def _new_york(stamp: str) -> str:
+    return pd.Timestamp(stamp).tz_convert("America/New_York").strftime("%Y-%m-%d %H:%M ET")
+
+
+def _broker_panel(data_dir: Path, key: str) -> None:
+    """Sync status and buttons for each broker with credentials in .env."""
+    brokers = sync.configured_brokers()
+    if not brokers:
+        st.caption("To sync holdings and orders from Webull automatically, set WEBULL_APP_KEY "
+                   "and WEBULL_APP_SECRET in .env on the server.")
+        return
+    for broker in brokers:
+        label = broker.capitalize()
+        status = db.broker_status(data_dir, broker)
+        if status is None:
+            st.caption(f"{label}: not synced yet. The server syncs every morning after the "
+                       "data update.")
+        elif status["ok"]:
+            st.caption(f"{label}: last synced {_new_york(status['checked_at'])}. "
+                       f"{status['message']}")
+        else:
+            st.warning(f"{label} sync failed at {_new_york(status['checked_at'])}: "
+                       f"{status['message']}")
+        c1, c2 = st.columns(2)
+        if c1.button(f"Sync {label} now", key=f"{key}.sync.{broker}"):
+            _run_sync(data_dir, broker, wait=10, message=f"Syncing {label}…")
+        if status is None or not status["ok"]:
+            if c2.button("Approve access and sync", key=f"{key}.approve.{broker}",
+                         help="Sends an approval request to the Webull app and waits up to "
+                              "two minutes for you to approve it."):
+                _run_sync(data_dir, broker, wait=120, message=(
+                    "Approve the request in the Webull app (Menu > Messages > OpenAPI "
+                    "Notifications)…"))
+
+
+def _run_sync(data_dir: Path, broker: str, wait: int, message: str) -> None:
+    try:
+        with st.spinner(message):
+            results = sync.sync_broker(data_dir, broker, wait_seconds=wait)
+    except AuthorizationRequired as exc:
+        st.warning(str(exc))
+        return
+    except BrokerError as exc:
+        st.error(str(exc))
+        return
+    st.session_state["portfolio.flash"] = "Synced. " + "; ".join(
+        f"{r.account}: {r.positions} positions, {r.trades_added} new trades" for r in results)
+    st.rerun()
+
+
 def _new_account_form(data_dir: Path, key: str) -> None:
     with st.form(f"new_account.{key}", clear_on_submit=True):
         name = st.text_input("New account name", placeholder="Webull individual")
@@ -119,12 +177,14 @@ def _holdings_view(current) -> None:
     table = current.table.set_index("symbol")
     unrealized = table["unrealized"].sum(min_count=1)
     tiles = st.columns(4)
-    tiles[0].metric("Market value", f"${current.value:,.0f}")
-    tiles[1].metric("Unrealised profit", "unknown" if pd.isna(unrealized) else f"${unrealized:,.0f}",
+    tiles[0].metric("Market value", f"${current.value:,.0f}",
+                    help=f"{len(table)} positions, at the latest close.")
+    tiles[1].metric("Cash", "unknown" if current.cash is None else f"${current.cash:,.0f}",
+                    help="From the latest snapshot, less what trades since then spent.")
+    tiles[2].metric("Unrealised profit", "unknown" if pd.isna(unrealized) else f"${unrealized:,.0f}",
                     help="Positions without a recorded cost are left out.")
-    tiles[2].metric("Realised since snapshot", f"${current.realized:,.0f}",
+    tiles[3].metric("Realised since snapshot", f"${current.realized:,.0f}",
                     help="Average-cost method, after fees. Dividends are not included.")
-    tiles[3].metric("Positions", f"{len(table)}")
     since = f"the snapshot of {current.since:%Y-%m-%d}" if current.since is not None else "no snapshot"
     st.caption(f"Valued at the close on {current.as_of:%Y-%m-%d}, from {since} plus "
                f"{current.trades_applied} trades after it.")
@@ -232,8 +292,11 @@ def _trade_list(data, data_dir, account, current, strategy) -> None:
         "sidebar, at the latest close. Holdings the strategy can't hold are left alone."
     )
     c1, c2, c3 = st.columns([2, 2, 1], vertical_alignment="bottom")
-    cash = c1.number_input("Cash to invest as well ($)", min_value=0.0, value=0.0, step=500.0,
-                           key=f"trade_list.cash.{account}")
+    in_account = max(current.cash or 0.0, 0.0)
+    cash = c1.number_input("Cash to invest as well ($)", min_value=0.0,
+                           value=float(round(in_account, 2)), step=500.0,
+                           key=f"trade_list.cash.{account}",
+                           help="Starts at the account's cash from the latest snapshot.")
     min_order = c2.number_input(
         "Skip resizing orders under ($)", min_value=0.0, value=100.0, step=50.0,
         key=f"trade_list.min_order.{account}",
@@ -374,13 +437,24 @@ def _watchlists(data, data_dir) -> None:
 
 
 def _import(data, data_dir, account, current) -> None:
+    st.markdown("**Broker sync**")
+    _broker_panel(data_dir, "import")
+    st.divider()
+
+    linked = account in set(db.broker_links(data_dir)["account_id"])
     st.markdown("**Webull orders export**")
-    st.caption(
-        "In Webull, open Account, then Orders, and export. Webull emails the file "
-        "(Webull_Orders_Records.csv). Filled stock and ETF orders are imported; options, "
-        "crypto and cancelled orders are skipped, and orders already imported are recognised."
-    )
-    upload = st.file_uploader("Orders CSV", type=["csv"], key=f"import.orders.{account}")
+    if linked:
+        st.caption("This account syncs from Webull's API, so CSV imports are turned off: "
+                   "the same orders would be counted twice.")
+        upload = None
+    else:
+        st.caption(
+            "In Webull, open Account, then Orders, and export. Webull emails the file "
+            "(Webull_Orders_Records.csv). Filled stock and ETF orders are imported; options, "
+            "crypto and cancelled orders are skipped, and orders already imported are "
+            "recognised."
+        )
+        upload = st.file_uploader("Orders CSV", type=["csv"], key=f"import.orders.{account}")
     if upload is not None:
         try:
             parsed, skipped = importers.parse_webull_orders(upload.getvalue())

@@ -1,10 +1,10 @@
 """The portfolio database: one SQLite file next to the lake.
 
-Holdings are anchored by snapshots: what an account held at the close of a date,
-entered by hand or from a CSV, because Webull has no positions export. Trades
-imported from Webull orders exports move holdings on from the latest snapshot.
-A newer snapshot always wins, which is how drift (transfers, missed trades)
-gets corrected.
+Holdings are anchored by snapshots: what an account held at a close, with its
+cash where known. A broker sync records one every day; without one they are
+entered by hand or from a CSV. Trades (synced, or imported from Webull orders
+exports) move holdings on from the latest snapshot. A newer snapshot always
+wins, which is how drift (transfers, missed trades) gets corrected.
 """
 
 from __future__ import annotations
@@ -18,7 +18,12 @@ from pathlib import Path
 
 import pandas as pd
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Changes to bring an older database up to SCHEMA_VERSION, keyed by the version
+# they create. SCHEMA itself always describes the latest version.
+MIGRATIONS = {
+    2: ["ALTER TABLE snapshots ADD COLUMN cash REAL"],
+}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -36,6 +41,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     as_of      TEXT NOT NULL,   -- holdings at the close of this date
     created_at TEXT NOT NULL,
     note       TEXT,
+    cash       REAL,            -- USD; NULL if unknown
     UNIQUE (account_id, as_of)
 );
 CREATE TABLE IF NOT EXISTS snapshot_positions (
@@ -89,6 +95,19 @@ CREATE TABLE IF NOT EXISTS watchlist_items (
     added_at     TEXT NOT NULL,
     PRIMARY KEY (watchlist_id, symbol)
 );
+CREATE TABLE IF NOT EXISTS broker_links (
+    account_id     INTEGER NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE CASCADE,
+    broker         TEXT NOT NULL,
+    external_id    TEXT NOT NULL,  -- the broker's id for the account
+    last_synced_at TEXT,
+    PRIMARY KEY (broker, external_id)
+);
+CREATE TABLE IF NOT EXISTS broker_status (
+    broker     TEXT PRIMARY KEY,
+    checked_at TEXT NOT NULL,
+    ok         INTEGER NOT NULL,
+    message    TEXT
+);
 """
 
 
@@ -122,7 +141,11 @@ def connect(data_dir: Path):
         con.execute("PRAGMA journal_mode = WAL")  # the web app and the CLI may overlap
         version = con.execute("PRAGMA user_version").fetchone()[0]
         if version < SCHEMA_VERSION:
-            con.executescript(SCHEMA)
+            if version > 0:  # an existing database: upgrade the tables it has
+                for step in range(version + 1, SCHEMA_VERSION + 1):
+                    for statement in MIGRATIONS.get(step, []):
+                        con.execute(statement)
+            con.executescript(SCHEMA)  # creates any tables that are missing
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         with con:
             yield con
@@ -182,7 +205,7 @@ def account_id(data_dir: Path, name: str) -> int:
 
 
 def save_snapshot(data_dir: Path, account: int, as_of, positions: pd.DataFrame,
-                  note: str | None = None) -> int:
+                  note: str | None = None, cash: float | None = None) -> int:
     """Replace the account's snapshot for `as_of` with these positions.
 
     `positions` has columns symbol, quantity and optionally cost_basis.
@@ -199,8 +222,9 @@ def save_snapshot(data_dir: Path, account: int, as_of, positions: pd.DataFrame,
         con.execute("DELETE FROM snapshots WHERE account_id = ? AND as_of = ?",
                     (account, _iso(as_of)))
         snapshot = con.execute(
-            "INSERT INTO snapshots (account_id, as_of, created_at, note) VALUES (?, ?, ?, ?)",
-            (account, _iso(as_of), _now(), note),
+            "INSERT INTO snapshots (account_id, as_of, created_at, note, cash) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (account, _iso(as_of), _now(), note, None if cash is None else float(cash)),
         ).lastrowid
         con.executemany(
             "INSERT INTO snapshot_positions (snapshot_id, symbol, quantity, cost_basis) "
@@ -216,10 +240,11 @@ def save_snapshot(data_dir: Path, account: int, as_of, positions: pd.DataFrame,
 
 
 def snapshots(data_dir: Path, account: int) -> pd.DataFrame:
+    """One row per snapshot: id, as_of, note, cash, positions (a count)."""
     with connect(data_dir) as con:
         return _frame(
             con,
-            "SELECT s.id, s.as_of, s.note, count(p.symbol) AS positions FROM snapshots s "
+            "SELECT s.id, s.as_of, s.note, s.cash, count(p.symbol) AS positions FROM snapshots s "
             "LEFT JOIN snapshot_positions p ON p.snapshot_id = s.id "
             "WHERE s.account_id = ? GROUP BY s.id ORDER BY s.as_of",
             (account,),
@@ -263,6 +288,39 @@ def add_trades(data_dir: Path, account: int, trades: pd.DataFrame, source: str) 
     return added, len(trades) - added
 
 
+def upsert_trades(data_dir: Path, account: int, trades: pd.DataFrame,
+                  source: str) -> tuple[int, int]:
+    """Insert trades or update ones already recorded. Returns (added, updated).
+
+    For broker syncs, where an order seen part-filled may fill further later.
+    """
+    added = updated = 0
+    with connect(data_dir) as con:
+        for t in trades.itertuples():
+            row = (pd.Timestamp(t.executed_at).isoformat(), _iso(t.executed_at), t.symbol,
+                   t.side, float(t.quantity), float(t.price), float(t.fees))
+            existing = con.execute(
+                "SELECT executed_at, trade_date, symbol, side, quantity, price, fees FROM trades "
+                "WHERE account_id = ? AND source_key = ?", (account, t.source_key)).fetchone()
+            if existing is None:
+                con.execute(
+                    "INSERT INTO trades (account_id, executed_at, trade_date, symbol, side, "
+                    "quantity, price, fees, source, source_key, imported_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (account, *row, source, t.source_key, _now()))
+                added += 1
+            elif tuple(existing) != row:
+                con.execute(
+                    "UPDATE trades SET executed_at = ?, trade_date = ?, symbol = ?, side = ?, "
+                    "quantity = ?, price = ?, fees = ?, imported_at = ? "
+                    "WHERE account_id = ? AND source_key = ?",
+                    (*row, _now(), account, t.source_key))
+                updated += 1
+        if added or updated:
+            _changed(con)
+    return added, updated
+
+
 def trades(data_dir: Path, account: int) -> pd.DataFrame:
     with connect(data_dir) as con:
         frame = _frame(
@@ -274,6 +332,56 @@ def trades(data_dir: Path, account: int) -> pd.DataFrame:
     frame["executed_at"] = pd.to_datetime(frame["executed_at"])
     frame["trade_date"] = pd.to_datetime(frame["trade_date"])
     return frame
+
+
+# ---------------------------------------------------------------- broker links
+
+
+def linked_account(data_dir: Path, broker: str, external_id: str) -> int | None:
+    with connect(data_dir) as con:
+        row = con.execute("SELECT account_id FROM broker_links WHERE broker = ? AND external_id = ?",
+                          (broker, external_id)).fetchone()
+    return row[0] if row else None
+
+
+def link_account(data_dir: Path, account: int, broker: str, external_id: str) -> None:
+    with connect(data_dir) as con:
+        con.execute("INSERT INTO broker_links (account_id, broker, external_id) VALUES (?, ?, ?)",
+                    (account, broker, external_id))
+        _changed(con)
+
+
+def broker_links(data_dir: Path) -> pd.DataFrame:
+    """Accounts kept in step by a broker sync: account_id, name, broker, last_synced_at."""
+    with connect(data_dir) as con:
+        return _frame(
+            con,
+            "SELECT l.account_id, a.name, l.broker, l.last_synced_at FROM broker_links l "
+            "JOIN accounts a ON a.id = l.account_id ORDER BY a.name",
+        )
+
+
+def mark_synced(data_dir: Path, account: int) -> None:
+    with connect(data_dir) as con:
+        con.execute("UPDATE broker_links SET last_synced_at = ? WHERE account_id = ?",
+                    (_now(), account))
+
+
+def set_broker_status(data_dir: Path, broker: str, ok: bool, message: str | None = None) -> None:
+    with connect(data_dir) as con:
+        con.execute(
+            "INSERT INTO broker_status (broker, checked_at, ok, message) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (broker) DO UPDATE SET checked_at = excluded.checked_at, "
+            "ok = excluded.ok, message = excluded.message",
+            (broker, _now(), int(ok), message))
+
+
+def broker_status(data_dir: Path, broker: str) -> dict | None:
+    """The outcome of the last sync attempt: checked_at, ok, message."""
+    with connect(data_dir) as con:
+        row = con.execute("SELECT checked_at, ok, message FROM broker_status WHERE broker = ?",
+                          (broker,)).fetchone()
+    return {"checked_at": row[0], "ok": bool(row[1]), "message": row[2]} if row else None
 
 
 # ---------------------------------------------------------------- plans

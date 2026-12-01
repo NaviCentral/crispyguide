@@ -111,6 +111,32 @@ def test_portfolio_pages_build_and_save_a_plan(start):
     assert "Not in plan" in [m.label for m in at.metric]  # the journal shows the plan
 
 
+def test_broker_sync_from_the_portfolio_tab(start, monkeypatch):
+    from crispyguide.portfolio import sync
+
+    run, data_dir = start
+    monkeypatch.setenv("WEBULL_APP_KEY", "test-key")
+    monkeypatch.setenv("WEBULL_APP_SECRET", "test-secret")
+
+    def fake_sync(data_dir_, broker, wait_seconds=10, days=None):
+        account = db.create_account(data_dir_, "Webull margin 1234", "webull")
+        db.link_account(data_dir_, account, "webull", "A1")
+        db.save_snapshot(data_dir_, account, "2026-11-30",
+                         pd.DataFrame({"symbol": ["SPY"], "quantity": [5]}), cash=100.0)
+        db.set_broker_status(data_dir_, broker, True, "Webull margin 1234: 1 positions")
+        return [sync.SyncResult("Webull margin 1234", 1, 100.0, 0, 0,
+                                pd.Timestamp("2026-11-30"), {})]
+
+    monkeypatch.setattr(sync, "sync_broker", fake_sync)
+    at = run()
+    assert any("not synced yet" in c.value for c in at.caption)
+    by_label(at.button, "Sync Webull now").click().run()
+    assert not at.exception
+    assert any("Synced." in s.value for s in at.success)
+    assert by_label(at.selectbox, "Account").value == "Webull margin 1234"
+    assert any("CSV imports are turned off" in c.value for c in at.caption)
+
+
 def test_password_gate(start):
     run, _ = start
     at = run(password="correct horse")

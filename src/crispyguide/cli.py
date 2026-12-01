@@ -73,6 +73,10 @@ def cmd_schedule(settings, args) -> int:
                 log.error("update finished with problems: failed tables %s", failed or "none")
         except Exception:
             log.exception("update crashed; will retry at the next scheduled time")
+        # Broker holdings don't depend on the update, so they sync either way.
+        from .portfolio import sync
+
+        sync.sync_all(settings.data_dir)
 
 
 def cmd_serve_lake(settings, args) -> int:
@@ -216,9 +220,34 @@ def cmd_portfolio(settings, args) -> int:
         db.create_account(data_dir, args.account)
         print(f"created account {args.account!r}")
         return 0
+    if args.action in ("sync", "webull-auth"):
+        from .portfolio import sync
+        from .portfolio.brokers import webull
+
+        if args.action == "webull-auth":
+            print("Waiting up to 5 minutes. If Webull asks, approve the request in the Webull "
+                  "app: Menu > Messages > OpenAPI Notifications.")
+            for account in webull.WebullConnector.from_env(data_dir, wait_seconds=300).accounts():
+                print(f"access confirmed: {account.name}")
+            return 0
+        brokers = sync.configured_brokers()
+        if not brokers:
+            raise ValueError("no broker configured; set WEBULL_APP_KEY and WEBULL_APP_SECRET")
+        for broker in brokers:
+            for r in sync.sync_broker(data_dir, broker, days=args.days):
+                skipped = ", ".join(f"{n} {kind}" for kind, n in r.skipped.items())
+                print(f"{r.account}: {r.positions} positions as of {r.as_of.date()}, cash "
+                      f"{'unknown' if r.cash is None else f'{r.cash:,.2f}'}, "
+                      f"{r.trades_added} new and {r.trades_updated} updated trades"
+                      + (f" (skipped {skipped})" if skipped else ""))
+        return 0
 
     account = db.account_id(data_dir, args.account)
     if args.action == "import-webull":
+        links = db.broker_links(data_dir)
+        if account in set(links["account_id"]):
+            raise ValueError("this account syncs from the broker's API; importing a CSV as "
+                             "well would count its trades twice")
         parsed, skipped = importers.parse_webull_orders(Path(args.file).read_bytes())
         added, existing = db.add_trades(data_dir, account, parsed, "webull")
         print(f"{added} trades added, {existing} already imported")
@@ -365,6 +394,10 @@ def main(argv: list[str] | None = None) -> int:
     actions.add_parser("accounts", help="list accounts")
     a = actions.add_parser("add-account", help="create an account")
     a.add_argument("account")
+    a = actions.add_parser("sync", help="fetch holdings, cash and orders from configured brokers")
+    a.add_argument("--days", type=int, help="read orders this many days back (default: since "
+                                            "the last sync, or 90 days the first time)")
+    actions.add_parser("webull-auth", help="approve Webull API access (waits for the app)")
     a = actions.add_parser("import-webull", help="import a Webull orders export (CSV)")
     a.add_argument("file")
     a.add_argument("--account", required=True)

@@ -62,6 +62,8 @@ class Holdings:
     fees: float
     trades_applied: int
     unpriced: list[str] = field(default_factory=list)
+    # Cash from the snapshot, moved by the trades since; None if the snapshot had none.
+    cash: float | None = None
 
     @property
     def value(self) -> float:
@@ -128,6 +130,14 @@ def holdings(data: Dataset, data_dir: Path, account: int, as_of=None) -> Holding
     realized = 0.0
     for t in applied.itertuples():
         realized += _fill(book, t.symbol, t.signed, t.price) - t.fees
+    cash = None
+    if since is not None:
+        meta = db.snapshots(data_dir, account)
+        base_cash = meta.loc[meta["as_of"] == since.date().isoformat(), "cash"]
+        if len(base_cash) and pd.notna(base_cash.iloc[0]):
+            spent = (applied["signed"] * applied["price"]).sum() + applied["fees"].sum() \
+                if len(applied) else 0.0
+            cash = float(base_cash.iloc[0] - spent)
 
     table = pd.DataFrame(
         [(s, q, c) for s, (q, c) in book.items()], columns=["symbol", "quantity", "avg_cost"]
@@ -154,6 +164,7 @@ def holdings(data: Dataset, data_dir: Path, account: int, as_of=None) -> Holding
         fees=float(applied["fees"].sum()) if len(applied) else 0.0,
         trades_applied=len(applied),
         unpriced=table.loc[table["price"].isna(), "symbol"].tolist(),
+        cash=cash,
     )
 
 

@@ -126,6 +126,23 @@ def test_holdings_replay_trades_from_the_latest_snapshot(tmp_path, dataset):
     assert before_split.realized == 0
 
 
+def test_cash_follows_trades_after_the_snapshot(tmp_path, dataset):
+    account = db.create_account(tmp_path, "Webull")
+    db.save_snapshot(tmp_path, account, DATES[300],
+                     pd.DataFrame({"symbol": ["S03"], "quantity": [10]}), cash=1000.0)
+    fills = pd.DataFrame([
+        {"executed_at": DATES[310], "symbol": "S04", "side": "buy", "quantity": 10,
+         "price": 20.0, "fees": 1.0, "source_key": "a"},
+        {"executed_at": DATES[311], "symbol": "S03", "side": "sell", "quantity": 4,
+         "price": 25.0, "fees": 0.0, "source_key": "b"},
+    ])
+    db.add_trades(tmp_path, account, fills, "test")
+    assert holdings.holdings(dataset, tmp_path, account).cash == pytest.approx(1000 - 201 + 100)
+    no_cash = db.create_account(tmp_path, "Other")
+    db.save_snapshot(tmp_path, no_cash, DATES[300], pd.DataFrame({"symbol": ["S03"], "quantity": [1]}))
+    assert holdings.holdings(dataset, tmp_path, no_cash).cash is None
+
+
 def test_performance_weights_each_day_by_the_previous_close(tmp_path, dataset):
     account = db.create_account(tmp_path, "Webull")
     db.save_snapshot(tmp_path, account, DATES[300], pd.DataFrame(

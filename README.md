@@ -157,7 +157,17 @@ methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
 The web UI's **Portfolio** tab, per account:
 
-- **Import**: Webull orders exports, and holdings snapshots. In Webull, open
+- **Broker sync** (Webull): every morning after the data update, the server
+  fetches each Webull stock account's holdings, cash and recent filled orders
+  through Webull's official API, records the holdings as that day's snapshot
+  and the orders as trades. Accounts appear on their own after the first sync.
+  Set `WEBULL_APP_KEY` and `WEBULL_APP_SECRET` in `.env`; the key can trade,
+  but crispyguide only reads. Webull also asks you to approve API access in its
+  app (Menu > Messages > OpenAPI Notifications): use **Approve access and
+  sync** under Import, or `cg portfolio webull-auth`. The approval lapses after
+  15 days without any request, which the daily sync prevents. Other brokers
+  can be added as a connector in `src/crispyguide/portfolio/brokers/`.
+- **Import**, for accounts without a sync: Webull orders exports, and holdings snapshots. In Webull, open
   Account, then Orders, and export; Webull emails `Webull_Orders_Records.csv`.
   Filled stock and ETF orders are imported, and re-importing an overlapping
   export adds only new trades. Webull has no positions export, and order exports
@@ -184,6 +194,8 @@ The web UI's **Portfolio** tab, per account:
 The same from the command line:
 
 ```
+cg portfolio webull-auth                 # approve API access in the Webull app (once)
+cg portfolio sync                        # what the daily scheduler runs
 cg portfolio add-account "Webull individual"
 cg portfolio snapshot holdings.csv --account "Webull individual" --as-of 2026-11-30
 cg portfolio import-webull Webull_Orders_Records.csv --account "Webull individual"
