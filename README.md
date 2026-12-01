@@ -340,10 +340,11 @@ period's value as last published by then.
 - Market series (the first six) are never revised. Each day's value counts as
   known from the next business day, which is when the morning update can first
   have it.
-- FRED's record of a release's versions starts somewhere: for weekly claims, in
-  May 2009. Earlier figures are today's values, dated by the release's usual
-  delay (five days for claims). The monthly releases above are on record for
-  the whole period.
+- FRED's record of a release's versions starts somewhere: for weekly claims in
+  May 2009, for consumer prices excluding food and energy in late 1996. Earlier
+  figures are the oldest version on record, dated by the release's usual delay
+  (five days for claims). The other monthly releases are on record for the
+  whole period.
 
 ## Insider trades
 
