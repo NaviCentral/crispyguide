@@ -34,12 +34,19 @@ echo "Restarting the scheduler so it tries the share again..."
 sudo -n /bin/launchctl kickstart -k system/com.crispyguide.scheduler
 sleep 8
 
-echo "Reading the privacy log as $admin. macOS will now ask for that account's password."
-su "$admin" -c "$SHOW" > "$RAW" 2>&1
+# Only the log command's output goes to the file: the password prompts must stay
+# on the screen. (Capturing su's own output hid its prompt, so it seemed to hang.)
+echo
+echo "Reading the privacy log as $admin."
+echo ">>> Type $admin's password now (nothing shows as you type), then press Enter."
+su "$admin" -c "$SHOW 2>&1" > "$RAW"
 if grep -q "Could not open local log store" "$RAW"; then
-    echo "That needs sudo as well, so macOS will ask for the password once or twice more."
-    su "$admin" -c "sudo $SHOW" > "$RAW" 2>&1
+    echo
+    echo "Reading it needs sudo as well."
+    echo ">>> Type $admin's password again when asked: once for su, once for sudo."
+    su "$admin" -c "sudo $SHOW 2>&1" > "$RAW"
 fi
+echo
 
 {
     echo "# scheduler said:"
