@@ -254,6 +254,37 @@ Both settings read the curve published on the signal date, which is out before
 the stock market closes. `cg sweep run etf-rotation --preset rates` tests them
 across 72 variants.
 
+What changed, and what didn't (1999 to 2026, after costs):
+
+| | Cash earning nothing before 2007 | T-bills throughout |
+|---|---|---|
+| SPY, Sharpe ratio | 0.47 | 0.42 |
+| Stock factors | CAGR 8.0%, Sharpe 0.39, drawdown -64% | CAGR 8.0%, Sharpe 0.35, drawdown -64% |
+| ETF rotation, default | CAGR 8.4%, Sharpe 0.57, drawdown -28% | CAGR 9.1%, Sharpe 0.55, drawdown -21% |
+| ETF rotation, 5 funds on 6-month momentum | Sharpe 0.74, drawdown -18% | CAGR 10.0%, Sharpe 0.71, drawdown -17% |
+| ML stocks, 20 names (from 2001) | CAGR 9.9%, Sharpe 0.45 | CAGR 9.9%, Sharpe 0.42 |
+
+Every Sharpe ratio is lower, SPY's included, because the bar is no longer zero
+for the first eight years. The rotation is the one strategy whose returns
+change: in 53 of its 101 months before mid-2007 it held some T-bills, which now pay,
+and its cash filter no longer waves through funds that were merely positive
+while T-bills paid 5%. The standard sweep's conclusions hold: the same variant
+is best (five funds on 6-month momentum, alpha 5.3% a year, p 0.006 as the best
+of 280) and 4 variants survive the luck correction, where 5 did.
+
+The two settings were tested by comparing variants that differ in nothing else,
+across nine combinations of portfolio size and lookback. Neither earns a place:
+
+- The curve filter costs half a point of return a year for a drawdown 1.2
+  points shallower, and raises the Sharpe ratio in only 3 of the 9. An inverted curve
+  has come before recessions, but by a year or two, and stocks rose through most
+  of 2006-07, 2019 and 2023-24 while it was inverted.
+- Carry leaves returns unchanged and raises the Sharpe ratio by about 0.02 at a
+  weight of 2 or 4: the right direction, far inside the noise.
+
+So both stay off. What Treasury yields contribute is the honest cash return, not
+a timing signal.
+
 ## Insider trades
 
 Sharadar's `insiders` table (SEC Forms 3, 4 and 5, from 2008) is in the lake and
@@ -419,6 +450,7 @@ history. A sweep runs the whole neighbourhood of settings and shows:
 ```
 cg sweep run stock-factors                      # the standard grid: 336 variants
 cg sweep run blend --preset construction        # veto, limits, sizing, volatility target
+cg sweep run etf-rotation --preset rates        # what Treasury yields add
 cg sweep run etf-rotation --grid top_n 1 2 3 --grid cash_filter true false
 cg sweep list
 cg sweep show ID
@@ -485,7 +517,7 @@ the skill showed in every sub-period, weakest in 2008-2019. Most of it is in
 spotting stocks to avoid: the worst-scored fifth returned about 0% a year, the
 other four fifths 7-13%. So the 20-stock portfolio captures little of it: after
 costs it returned more than SPY (9.9% a year against 8.6%) with a lower Sharpe
-ratio (0.45 against 0.47), six times its capital in turnover a year, and a 76%
+ratio (0.42 against 0.44), six times its capital in turnover a year, and a 76%
 drawdown. `cg ml status` has the current figures.
 
 ## Track record
