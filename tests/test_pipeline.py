@@ -99,3 +99,37 @@ def test_mirror_rejects_path_traversal(tmp_path, monkeypatch):
     monkeypatch.setattr("crispyguide.mirror.requests.get", lambda *a, **k: Resp())
     with pytest.raises(ValueError):
         mirror("http://server", tmp_path / "lake")
+
+
+def test_mirror_waits_for_a_lake_server_that_is_starting(monkeypatch):
+    import requests
+
+    from crispyguide import mirror as mirror_module
+
+    calls, slept = [], []
+
+    class Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"tables": {}}
+
+    def get(*args, **kwargs):
+        calls.append(1)
+        if len(calls) < 3:
+            raise requests.ConnectTimeout("still starting")
+        return Resp()
+
+    monkeypatch.setattr(mirror_module.requests, "get", get)
+    assert mirror_module._manifest("http://server", sleep=slept.append) == {"tables": {}}
+    assert len(calls) == 3 and slept == [10, 10]
+
+    def down(*args, **kwargs):
+        raise requests.ConnectTimeout("not there")
+
+    monkeypatch.setattr(mirror_module.requests, "get", down)
+    slept.clear()
+    with pytest.raises(requests.ConnectionError):  # gives up after the wait
+        mirror_module._manifest("http://server", wait=20, sleep=slept.append)
+    assert slept == [10, 10]

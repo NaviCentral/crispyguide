@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from pathlib import Path
 
 import requests
@@ -16,15 +17,30 @@ from . import store
 
 log = logging.getLogger(__name__)
 _SAFE_NAME = re.compile(r"^[a-z0-9_]+\.parquet$")
+WAIT_SECONDS = 90  # a just-restarted lake server can take half a minute to answer
+
+
+def _manifest(url: str, wait: float = WAIT_SECONDS, sleep=time.sleep) -> dict:
+    """The server's manifest, waiting a little for a server that is still starting."""
+    waited = 0.0
+    while True:
+        try:
+            resp = requests.get(f"{url}/{store.MANIFEST}", timeout=10)
+            resp.raise_for_status()
+            return resp.json()
+        except requests.ConnectionError:
+            if waited >= wait:
+                raise
+            log.info("lake server at %s isn't answering yet; trying again in 10 s", url)
+            sleep(10)
+            waited += 10
 
 
 def mirror(url: str, lake: Path) -> list[str]:
     """Download tables that differ from the server's manifest. Returns the tables updated."""
     url = url.rstrip("/")
     lake.mkdir(parents=True, exist_ok=True)
-    remote = requests.get(f"{url}/{store.MANIFEST}", timeout=30)
-    remote.raise_for_status()
-    remote_tables = remote.json()["tables"]
+    remote_tables = _manifest(url)["tables"]
     local = store.read_manifest(lake)
     updated = []
     for name, meta in sorted(remote_tables.items()):

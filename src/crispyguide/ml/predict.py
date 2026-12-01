@@ -72,4 +72,7 @@ def status(data: Dataset, model: str) -> str:
         line += (f" Out of sample from {ev['first']} to {ev['last']} ({ev['months']} months): "
                  f"mean IC {ev['mean_ic']:.3f}, best fifth beat the worst by "
                  f"{ev['top_minus_bottom_a_year']:.1%} a year.")
+        if ev["ic_t_stat"] is None or ev["mean_ic"] <= 0 or ev["ic_t_stat"] < 2:
+            line += (" That's within what chance alone produces, so treat its picks as "
+                     "untested.")
     return line

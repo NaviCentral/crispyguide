@@ -144,7 +144,7 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
     common = {
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "host": socket.gethostname(), "device": device, "code_version": code_version(),
-        "data_version": data.version, "data_through": calendar[-1],
+        "data_version": data.version, "data_through": str(calendar[-1].date()),
         "universe": universe.as_dict(), "features": list(FEATURES),
         "min_train_months": min_train_months, "months": len(signals),
         "months_with_returns": complete,
