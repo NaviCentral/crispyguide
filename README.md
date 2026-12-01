@@ -54,8 +54,8 @@ with nobody logged in, and restart if they crash.
 5. As `quant`, the first load: `cd ~/crispyguide && .venv/bin/cg backfill`
 
 After that the scheduler runs every day at 06:30 local time: it reloads changed
-tables, syncs broker accounts, then asks any favourite questions scheduled for
-that day. Each deploy restarts the services. Logs are in `~/crispyguide/logs/`.
+tables, syncs broker accounts, records each tracked strategy's picks once a month
+has closed, then asks any favourite questions scheduled for that day. Each deploy restarts the services. Logs are in `~/crispyguide/logs/`.
 
 | Service | Address |
 |---|---|
@@ -197,6 +197,39 @@ single market period. That's enough to show the pipeline works, but not to trust
 a model that beats the stock-factors score. Read the results as plumbing until
 the full-history upgrade, which needs only `cg backfill` and a retrain.
 
+## Track record
+
+Backtests can end up fitted, knowingly or not, to the history they're tested on.
+The **Track record** tab can't: at each month end, once the next trading day's
+close is in, the scheduler records what every tracked strategy would buy, and
+the record is never recomputed. Later code, models or data can't change it.
+
+- Tracked from the start: `stock-factors`, `etf-rotation`, and `ml-stocks` with
+  each model. Track another strategy or parameter set from the tab (it takes the
+  sidebar's current choice) or with `cg track add NAME STRATEGY --set ...`.
+- Returns replay the recorded weights through the backtester's own simulation:
+  bought at the close after the month end, drifting with prices, after costs.
+  A test checks that two recorded months replay exactly as the backtester runs
+  them. A ticker renamed after it was picked keeps its prices.
+- Forward IC is how well each month's whole ranking ordered the returns that
+  followed: the same measure `cg ml status` reports, but out of sample by
+  construction.
+- A month is recorded only within 3 trading days of its trade date; any later
+  and its returns would already be known, so a missed month is skipped and the
+  track simply holds on.
+
+The Portfolio tab's trade list shows a "rebalance due" note for the first days
+of each month, until a plan is saved from the month-end close or later.
+
+```
+cg track list            # every track against SPY
+cg track show NAME       # its months and latest picks
+cg track record          # record the latest month end now, as the scheduler does
+cg track stop NAME       # stop recording; the record stays
+```
+
+Records live in `data/track.db`. Ask can read them too.
+
 ## Portfolio
 
 The web UI's **Portfolio** tab, per account:
@@ -308,7 +341,7 @@ updated in place whenever its instructions or tools change in
 | `cg update` | Reload tables Sharadar has republished, then validate |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Daily: `update`, broker sync, scheduled favourites |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, scheduled favourites |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
 | `cg strategies` | List strategies and their parameters |
@@ -316,6 +349,7 @@ updated in place whenever its instructions or tools change in
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
 | `cg runs` | List saved backtests |
 | `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
+| `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |

@@ -114,6 +114,16 @@ DEFINITIONS = [
             "limit": {"type": "integer", "description": "How many (default 10)."}}},
     },
     {
+        "name": "track_record",
+        "description": "Forward tracking: each tracked strategy's month-end picks, recorded "
+                       "at the time and never recomputed, and how they have done since "
+                       "against SPY, with the forward IC of each month's whole ranking. This "
+                       "is real out-of-sample evidence, unlike a backtest. Without a track "
+                       "name: every track's record; with one: its months and latest picks.",
+        "input_schema": {"type": "object", "properties": {
+            "track": {"type": "string", "description": "A track's name, e.g. 'ml-stocks xgb'."}}},
+    },
+    {
         "name": "holdings",
         "description": "The user's holdings in a portfolio account at the latest close: "
                        "shares, average cost, value, weight, profit, and cash.",
@@ -273,6 +283,30 @@ class Toolbox:
             for m in saved
         ])
         return ToolOutput(_csv(frame), [("Saved backtests", frame)])
+
+    def _track_record(self, track: str | None = None) -> ToolOutput:
+        from ..research import track as tracking
+
+        tracking.ensure_defaults(self.data_dir)
+        if track is None:
+            frame = tracking.summary(self.data, self.data_dir)
+            note = ("Returns are since each track's first trade date, after costs. "
+                    "forward_ic is the mean rank correlation of a month's scores with the "
+                    "returns that followed, over ic_months completed months.")
+            if not frame["months"].any():
+                note = ("Nothing recorded yet: each month end is recorded once the next "
+                        "trading day's close is in. ") + note
+            return ToolOutput(note + "\n" + _csv(frame), [("Forward-tracked strategies", frame)])
+        rec = tracking.performance(self.data, self.data_dir, track)
+        months = rec.entries[["signal_date", "trade_date", "recorded_at", "days_late",
+                              "positions", "model"]]
+        held = rec.holdings.assign(
+            name=lambda f: self.data.describe(f["ticker"])["name"].reindex(f["ticker"]).values)
+        text = (f"{track}: {rec.track['strategy']} with {json.dumps(rec.track['params'])}. "
+                f"Record: {json.dumps(rec.stats, default=str)}\nMonths:\n{_csv(months)}\n"
+                f"Latest picks:\n{_csv(held)}")
+        return ToolOutput(text, [(f"{track}: months recorded", months),
+                                 (f"{track}: latest picks", held)])
 
     # ------------------------------------------------------------ portfolio
 

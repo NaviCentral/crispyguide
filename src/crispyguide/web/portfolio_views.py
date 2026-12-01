@@ -15,7 +15,7 @@ from crispyguide.portfolio import holdings as holdings_mod
 from crispyguide.portfolio.brokers import AuthorizationRequired, BrokerError
 from crispyguide.portfolio import risk as risk_mod
 from crispyguide.portfolio import trades as trade_lists
-from crispyguide.research import backtest
+from crispyguide.research import backtest, track
 from crispyguide.research.data import RISK_FREE, STALE_PRICE_DAYS, Dataset, to_returns
 from crispyguide.research.strategies import params_dict
 from crispyguide.web import charts
@@ -286,7 +286,28 @@ def _performance_and_risk(data, data_dir, account, current, key) -> None:
 # ---------------------------------------------------------------- trade list
 
 
+REBALANCE_NOTE_DAYS = 10  # how long into a month the rebalance note shows
+
+
+def _rebalance_due(data, data_dir, account, today=None) -> pd.Timestamp | None:
+    """Last month's final close, while no plan has been saved from it or later."""
+    if today is None:
+        today = pd.Timestamp.now(tz="America/New_York").tz_localize(None).normalize()
+    closed = track.month_closed(data.calendar, today)
+    if closed is None or (today - closed).days > REBALANCE_NOTE_DAYS:
+        return None
+    plans = db.plans(data_dir, account)
+    if len(plans) and (pd.to_datetime(plans["signal_date"]) >= closed).any():
+        return None
+    return closed
+
+
 def _trade_list(data, data_dir, account, current, strategy) -> None:
+    due = _rebalance_due(data, data_dir, account)
+    if due is not None:
+        st.info(f"Rebalance due: {due:%B}'s last close ({due:%Y-%m-%d}) is in. The backtests "
+                "and the Track record trade month-end picks at the next close. Build the list "
+                "below and save it as a plan; that clears this note.")
     if strategy is None:
         st.info("Fix the strategy parameters in the sidebar.")
         return

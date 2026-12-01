@@ -417,5 +417,16 @@ def make(name: str, overrides: dict[str, str] | None = None):
     return cls(with_overrides(params_cls(), overrides or {}))
 
 
+def from_params(name: str, params: dict):
+    """Build a strategy from saved parameters (params_dict's output). Parameters added
+    to the code since they were saved take their defaults."""
+    if name not in STRATEGIES:
+        raise ValueError(f"unknown strategy {name!r}; known: {', '.join(STRATEGIES)}")
+    cls, params_cls = STRATEGIES[name]
+    known = {f.name for f in fields(params_cls)}
+    values = {k: tuple(v) if isinstance(v, list) else v for k, v in params.items() if k in known}
+    return cls(params_cls(**values))
+
+
 def params_dict(strategy) -> dict:
     return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(strategy.params).items()}

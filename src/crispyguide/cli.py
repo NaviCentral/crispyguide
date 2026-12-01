@@ -77,6 +77,13 @@ def cmd_schedule(settings, args) -> int:
         from .portfolio import sync
 
         sync.sync_all(settings.data_dir)
+        # Record each tracked strategy's month-end picks, once the month has closed.
+        try:
+            from .research import track
+
+            track.run(settings)
+        except Exception:
+            log.exception("forward tracking crashed; the month can still be recorded tomorrow")
         # Then the favourites due today, against fresh data and holdings.
         try:
             from .ask import schedule
@@ -372,6 +379,64 @@ def cmd_ask(settings, args) -> int:
     return 0 if answer.stop_reason == "end_turn" else 1
 
 
+def _pct(value) -> str:
+    return "" if value is None or value != value else f"{value:+.1%}"
+
+
+@_research_command
+def cmd_track(settings, args) -> int:
+    from .research import track
+    from .research.data import Dataset
+
+    data_dir = settings.data_dir
+    if args.action == "add":
+        overrides = {}
+        for pair in args.set:
+            name, sep, value = pair.partition("=")
+            if not sep:
+                raise ValueError(f"--set needs NAME=VALUE, not {pair!r}")
+            overrides[name.strip()] = value.strip()
+        from .research import strategies
+
+        made = strategies.make(args.strategy, overrides)
+        track.add(data_dir, args.name, args.strategy, strategies.params_dict(made))
+        print(f"tracking {args.name}: recorded from the next month end")
+        return 0
+    if args.action == "stop":
+        track.stop(data_dir, args.name)
+        print(f"stopped {args.name}; its record so far stays")
+        return 0
+    track.ensure_defaults(data_dir)
+    data = Dataset(settings.lake)
+    if args.action == "record":
+        outcomes = track.record_due(data, data_dir)
+        for o in outcomes:
+            print(f"{o.track:<20} {o.status:<9} {o.detail}")
+        if not outcomes:
+            print("no month end has closed yet in the data")
+        return 1 if any(o.status == "failed" for o in outcomes) else 0
+    if args.action == "show":
+        rec = track.performance(data, data_dir, args.name)
+        print(f"{args.name}: {rec.track['strategy']} {rec.track['params']}")
+        for e in rec.entries.itertuples():
+            late = f", {e.days_late} days late" if e.days_late else ""
+            print(f"  {e.signal_date:%Y-%m-%d} traded {e.trade_date:%Y-%m-%d}, "
+                  f"{e.positions} positions{late}")
+        if len(rec.holdings):
+            print("latest picks: " + ", ".join(
+                f"{r.ticker} {r.weight:.0%}" for r in rec.holdings.itertuples()))
+        return 0
+    table = track.summary(data, data_dir)
+    print(f"{'track':<20}{'since':>12}{'months':>7}{'return':>9}{'SPY':>9}{'excess':>9}"
+          f"{'fwd IC':>8}")
+    for r in table.itertuples():
+        ic = "" if r.forward_ic != r.forward_ic else f"{r.forward_ic:.3f}"
+        print(f"{r.track + ('' if r.active else ' (stopped)'):<20}{r.since or 'not yet':>12}"
+              f"{r.months:>7}{_pct(r.total_return):>9}{_pct(r.spy):>9}{_pct(r.excess):>9}"
+              f"{ic:>8}")
+    return 0
+
+
 def _print_ml_report(report: dict) -> None:
     print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
           f"({report['device']}), data through {report['data_through']}: "
@@ -570,6 +635,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--history", type=int, nargs="?", const=20, metavar="N",
                    help="list the last N questions asked (default 20)")
     p.set_defaults(fn=cmd_ask)
+
+    p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
+                                     "recorded at the time, and how they've done")
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="every track's record so far against SPY")
+    actions.add_parser("record", help="record the latest month end now, as the scheduler does")
+    a = actions.add_parser("show", help="one track's months and latest picks")
+    a.add_argument("name")
+    a = actions.add_parser("add", help="track a strategy with chosen parameters")
+    a.add_argument("name")
+    a.add_argument("strategy")
+    a.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    a = actions.add_parser("stop", help="stop recording a track (its record stays)")
+    a.add_argument("name")
+    p.set_defaults(fn=cmd_track)
 
     p = sub.add_parser("ml", help="train and check the models behind the ml-stocks strategy")
     actions = p.add_subparsers(dest="action", required=True)

@@ -64,7 +64,10 @@ end to closeadj at its start. Window functions, QUALIFY and arg_max are availabl
 Strategies, screens, backtests and trade lists: use the strategy tools rather
 than re-deriving rankings in SQL, so answers match the rest of the system. Call
 list_strategies before choosing parameters. Backtests trade at the next day's
-close and charge costs; mention the turnover and costs when they matter.
+close and charge costs; mention the turnover and costs when they matter. For how
+a strategy has actually done since it began being tracked, use track_record: its
+picks were recorded at each month end, so unlike a backtest it is out of sample.
+The ml-stocks models' backtests are walk-forward but rest on about two years.
 
 The portfolio tools read the person's own accounts, synced from their broker.
 A trade list is a calculation: tell them to review it and save it as a plan in
