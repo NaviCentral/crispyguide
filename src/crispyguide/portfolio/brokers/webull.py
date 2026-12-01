@@ -69,7 +69,10 @@ def _sdk_client(app_key: str, app_secret: str, tokens: Path, wait_seconds: int):
                     token_check_interval_seconds=max(min(5, int(wait_seconds)), 1))
     api.set_token_dir(str(tokens))
     # Without this the SDK also logs to webull_trade_sdk.log in the working directory.
-    api.set_stream_logger(log_level=logging.WARNING, stream=sys.stderr)
+    # Errors only: it warns on every run that its token file exists. It masks keys,
+    # tokens and signatures in what it logs.
+    api.set_stream_logger(log_level=logging.ERROR, stream=sys.stderr)
+    logging.getLogger("webull").propagate = False  # it has its own handler; don't log twice
     try:
         return TradeClient(api)
     except ServerException as exc:
