@@ -54,8 +54,11 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
 - metrics: one current snapshot per ticker (52-week high and low, moving averages,
   beta); it has no history, so don't backtest on it.
 - events: 8-K filing events by date. descriptions: what each indicator means.
-History starts in late 2021: about five years, mostly one market regime. Say so
-when a conclusion depends on longer history.
+History: stock and SPY prices from the end of 1997 (nearly 29 years, through the
+dot-com bust, 2008, 2020 and 2022), daily metrics from December 1998, fundamentals
+from the 1990s. Many ETFs start later; BIL, the T-bill fund used as cash and as the
+risk-free rate, starts in May 2007, so before then cash earns nothing in backtests.
+Check a fund's first price date before comparing over long periods.
 
 SQL: write one SELECT per call. Aggregate, filter and LIMIT in SQL instead of
 fetching raw rows. A total return over a period is the ratio of closeadj at its
@@ -67,7 +70,8 @@ list_strategies before choosing parameters. Backtests trade at the next day's
 close and charge costs; mention the turnover and costs when they matter. For how
 a strategy has actually done since it began being tracked, use track_record: its
 picks were recorded at each month end, so unlike a backtest it is out of sample.
-The ml-stocks models' backtests are walk-forward but rest on about two years.
+The ml-stocks models' backtests replay walk-forward predictions, so they start in
+2001, once two years of months were available to learn from.
 
 The portfolio tools read the person's own accounts, synced from their broker.
 A trade list is a calculation: tell them to review it and save it as a plan in

@@ -144,9 +144,12 @@ How the backtester avoids flattering itself:
 - The benchmark is SPY. Sharpe ratios are measured against BIL.
 
 Caveats: sector and exchange come from the current `tickers` table, not as they
-were at the time. With the 5-year tier, a 12-month lookback leaves about 4 years
-and 50 monthly rebalances, mostly in one market regime. That's enough to develop
-strategies, not to trust them. Upgrade to full history before acting on results.
+were at the time. Prices go back to the end of 1997, so after the 12-month
+lookback a stock backtest covers 1999 onward: about 335 monthly rebalances
+through the dot-com bust, 2008, 2020 and 2022. Many ETFs start later, and BIL
+(the T-bill fund used as cash and as the risk-free rate) only in May 2007.
+Before then cash earns nothing and Sharpe ratios are measured against zero,
+which flatters them a little: T-bills paid 1-6% in those years.
 
 Each run is saved under `data/runs/<run id>/`: `run.json` holds the parameters,
 the code commit, the data versions and the statistics. Parquet files hold the
@@ -192,10 +195,15 @@ ranked out of sample next to the stock-factors score: the mean IC (rank
 correlation with next month's return), how often it was positive, and the best
 fifth's return less the worst fifth's. Models live in `data/ml/`.
 
-With the 5-year tier there are about two years of out-of-sample months, from a
-single market period. That's enough to show the pipeline works, but not to trust
-a model that beats the stock-factors score. Read the results as plumbing until
-the full-history upgrade, which needs only `cg backfill` and a retrain.
+On full history the walk-forward gives about 310 out-of-sample months, from
+2001. As trained on 2026-12-01: XGBoost's scores had a mean IC of 0.041
+(t-statistic 6.1), ridge 0.036 and the untrained stock-factors score 0.030, and
+the skill showed in every sub-period, weakest in 2008-2019. Most of it is in
+spotting stocks to avoid: the worst-scored fifth returned about 0% a year, the
+other four fifths 7-13%. So the 20-stock portfolio captures little of it: after
+costs it returned more than SPY (9.9% a year against 8.6%) with a lower Sharpe
+ratio (0.45 against 0.47), six times its capital in turnover a year, and a 76%
+drawdown. `cg ml status` has the current figures.
 
 ## Track record
 
@@ -357,8 +365,11 @@ updated in place whenever its instructions or tools change in
 
 ## Upgrading the history tier
 
-Change the plan at Sharadar, set `SHARADAR_YEARS` to `10` or `full`, and run
-`cg backfill`. Nothing else changes.
+Change the plan at Sharadar, set `SHARADAR_YEARS` to `10` or `full`, restart the
+services (the scheduler reads `.env` when it starts; otherwise its next daily
+update reloads the old tier), and run `cg backfill`. Then retrain the models with
+`python scripts/ml.py train`. The lake is on full history: about 2.5 GB, loaded
+in a couple of minutes.
 
 ## Data notes
 
@@ -367,6 +378,9 @@ Change the plan at Sharadar, set `SHARADAR_YEARS` to `10` or `full`, and run
   lookahead. The `MR*` dimensions include later restatements.
 - `closeadj` is adjusted for splits, dividends and spinoffs; `close` for splits only.
 - `daily.marketcap` and `daily.ev` are in millions of USD.
+- Full history: stock and SPY prices from 1997-12-31, `daily` from 1998-12,
+  fundamentals from the 1990s. BIL starts 2007-05-30; most other ETFs in
+  2000-2007.
 - The Sharadar licence is for personal use.
 
 ## Development and deployment
