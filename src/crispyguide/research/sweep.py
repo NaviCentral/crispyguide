@@ -66,6 +66,13 @@ DEFAULT_GRIDS = {
         "top_n": ["10", "20", "30", "50", "100"],
         "keep_rank": ["1x", "2x"],
     },
+    "insider-buys": {
+        "window_months": ["3", "6"],
+        "min_buyers": ["1", "2", "3"],
+        "officers_only": ["false", "true"],
+        "min_mcap": ["100", "300", "1000"],
+        "top_n": ["20", "50"],
+    },
 }
 
 

@@ -290,3 +290,17 @@ def test_holdings_the_model_ranks_worst_are_flagged(start):
     assert flagged and worst in flagged[0] and best not in flagged[0] and "SPY" not in flagged[0]
     holdings = next(t.value for t in at.dataframe if "model_score" in t.value.columns)
     assert holdings.loc[worst, "model_score"] <= 0.2 and pd.isna(holdings.loc["SPY", "model_score"])
+
+
+def test_holdings_show_insider_buying(start):
+    run, data_dir = start
+    data = build_lake(data_dir / "lake")
+    account = db.create_account(data_dir, "Webull")
+    db.save_snapshot(data_dir, account, data.calendar[-1], pd.DataFrame(
+        {"symbol": ["S00", "S01", "SPY"], "quantity": [10, 10, 5]}))
+    at = run()
+    assert not at.exception
+    holdings = next(t.value for t in at.dataframe if "insider_buyers" in t.value.columns)
+    assert holdings.loc["S00", "insider_buyers"] == 3  # three officers bought
+    assert holdings.loc["S01", "insider_buyers"] == 0  # a stock where nobody did
+    assert pd.isna(holdings.loc["SPY", "insider_buyers"])  # a fund has no insiders

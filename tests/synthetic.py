@@ -19,7 +19,9 @@ PRIMARY_KEYS = {
     "fundamentals": ["ticker", "dimension", "calendardate", "date"],
     "tickers": ["table", "ticker"],
     "actions": ["date", "action", "ticker"],
+    "insiders": ["ticker", "date", "formtype", "ownername", "rownum"],
 }
+INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
 SPLIT = ("S01", DATES[350], 2.0)  # S01 splits 2-for-1
 RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 
@@ -111,7 +113,44 @@ def synthetic_tables(fund_drift=0.0004):
         "fundamentals": pd.DataFrame(fundamentals),
         "tickers": pd.DataFrame(tickers),
         "actions": actions,
+        "insiders": insider_filings(),
     }
+
+
+def insider_filings():
+    """Form 4 filings with known answers. Open-market trades in ordinary shares:
+    S00 has three officers buying every 40 days, S04 a director and a large
+    shareholder every 60, S08 one officer every 60, S12 two sellers every 40, and
+    S16 one purchase with an absurd reported value. S20 has only things that
+    don't count: an option purchase, a share grant and a restated filing."""
+    rows = []
+
+    def file(ticker, day, owner, code="P", ad="NA", officer="Y", director="N", ten="N",
+             form="4", shares=1000, value=20_000):
+        rows.append({
+            "ticker": ticker, "date": DATES[day], "formtype": form, "ownername": owner,
+            "isdirector": director, "isofficer": officer, "istenpercentowner": ten,
+            "transactiondate": DATES[day - 2], "securityadcode": ad, "transactioncode": code,
+            # Sales are reported with negative share counts, as in the vendor's data.
+            "transactionshares": -shares if code == "S" else shares,
+            "transactionpricepershare": value / shares, "transactionvalue": value,
+            "rownum": len(rows) + 1,
+        })
+
+    for day in range(INSIDERS_FROM, len(DATES), 40):
+        for owner in ("Able Ann", "Baker Bob", "Cole Cy"):
+            file("S00", day, owner)
+        for owner in ("Sellers Sam", "Sellers Sue"):
+            file("S12", day, owner, code="S", ad="ND", value=50_000)
+    for day in range(INSIDERS_FROM, len(DATES), 60):
+        file("S04", day, "Dunn Dee", officer="N", director="Y")
+        file("S04", day, "Big Fund LP", officer="N", ten="Y", value=400_000)
+        file("S08", day, "Eve Early")
+    file("S16", 300, "Typo Tom", shares=99_000, value=9_900_000_000)
+    file("S20", 300, "Opt Olga", ad="DA")  # an option, not shares
+    file("S20", 300, "Grant Gus", code="A")  # a grant, not a purchase
+    file("S20", 300, "Able Ann", form="RESTATED - 4")  # repeats a filing
+    return pd.DataFrame(rows)
 
 
 def build_lake(path, tables=None):

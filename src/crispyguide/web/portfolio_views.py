@@ -48,6 +48,17 @@ HOLDINGS_COLUMNS = {
         help="Where the XGBoost model ranks the stock among those it scores, at the latest "
              "close: 1 is best, 0 worst. Blank for funds and for stocks outside its universe."),
 }
+INSIDER_COLUMNS = {
+    "insider_buyers": st.column_config.NumberColumn(
+        "Insider buyers", format="%d",
+        help="Different insiders who bought shares on the open market in the past 6 "
+             "months, from Form 4 filings. Two or more is a cluster."),
+    "insider_sellers": st.column_config.NumberColumn(
+        "Insider sellers", format="%d",
+        help="Different insiders who sold on the open market in the past 6 months. "
+             "Insiders sell for many reasons, so this says less than buying does."),
+}
+HOLDINGS_COLUMNS.update(INSIDER_COLUMNS)
 FLAG_MODEL = "xgb"  # the model whose worst fifth is flagged
 FLAG_BELOW = 0.2
 
@@ -73,6 +84,29 @@ def _scores(data: Dataset):
     except ValueError:
         return None
     return _model_scores(data, json.dumps([data.version, trained]))
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _insider_activity(_data: Dataset, key: str):
+    """Insider buyers and sellers over 6 months for every stock that had any, at
+    the latest close; None when the lake has no insider filings."""
+    if _data.insider_coverage() is None:
+        return None
+    active = _data.insider_activity([_data.calendar[-1]]).set_index("ticker")
+    return active.rename(columns={"buyers_6m": "insider_buyers",
+                                  "sellers_6m": "insider_sellers"})[
+        ["insider_buyers", "insider_sellers"]]
+
+
+def _with_insiders(table: pd.DataFrame, data: Dataset) -> pd.DataFrame:
+    """Add insider counts for the stocks in a table indexed by symbol. Funds have none."""
+    active = _insider_activity(data, json.dumps(data.version))
+    if active is None:
+        return table
+    stocks = data.describe(table.index)
+    stocks = stocks.index[stocks["kind"] == "stock"]
+    counts = active.reindex(stocks).fillna(0).reindex(table.index)  # no filings: none traded
+    return table.join(counts)
 
 
 def _flag(symbols, scores) -> list[str]:
@@ -132,7 +166,7 @@ def portfolio_tab(settings, data: Dataset, strategy) -> None:
     tabs = st.tabs(["Holdings", "Performance and risk", "Trade list", "Journal", "Watchlists",
                     "Import"])
     with tabs[0]:
-        _holdings_view(current, _scores(data))
+        _holdings_view(current, _scores(data), data)
     with tabs[1]:
         _performance_and_risk(data, data_dir, account, current, key)
     with tabs[2]:
@@ -213,13 +247,15 @@ def _new_account_form(data_dir: Path, key: str) -> None:
 # ---------------------------------------------------------------- holdings
 
 
-def _holdings_view(current, scores=None) -> None:
+def _holdings_view(current, scores=None, data=None) -> None:
     if _empty(current):
         st.info("No holdings recorded yet. Add a snapshot or import Webull orders under Import.")
         return
     table = current.table.set_index("symbol")
     if scores is not None:
         table["model_score"] = scores.reindex(table.index)
+    if data is not None:
+        table = _with_insiders(table, data)
     unrealized = table["unrealized"].sum(min_count=1)
     tiles = st.columns(4)
     tiles[0].metric("Market value", f"${current.value:,.0f}",
@@ -494,10 +530,11 @@ def _watchlists(data, data_dir) -> None:
     scores = _scores(data)
     if scores is not None:
         table["model_score"] = scores.reindex(table.index)
+    table = _with_insiders(table, data)
     st.dataframe(table, column_config={
         "name": "Name", "sector": "Sector", "price": _money("Price"),
         "return_1m": _pct("1 month"), "return_3m": _pct("3 months"), "return_12m": _pct("12 months"),
-        "model_score": HOLDINGS_COLUMNS["model_score"],
+        "model_score": HOLDINGS_COLUMNS["model_score"], **INSIDER_COLUMNS,
     })
     st.caption("Returns include dividends.")
     flagged = _flag(table.index, scores)

@@ -30,7 +30,7 @@ class Ridge:
         self.coef, self.intercept = coef or {}, intercept
 
     def fit(self, x: pd.DataFrame, y: pd.Series) -> Ridge:
-        names = list(FEATURES)
+        names = [c for c in x.columns if c != "sector"]  # whatever it was given
         a = x[names].fillna(0.0).to_numpy()
         a = np.column_stack([np.ones(len(a)), a])
         penalty = np.eye(a.shape[1]) * self.strength * len(a) / 12  # a rank's variance is 1/12
@@ -40,7 +40,7 @@ class Ridge:
         return self
 
     def predict(self, x: pd.DataFrame) -> np.ndarray:
-        names = list(FEATURES)
+        names = list(self.coef)  # the features it was trained on
         return self.intercept + x[names].fillna(0.0).to_numpy() @ np.array(
             [self.coef[n] for n in names])
 
@@ -90,13 +90,16 @@ class Trees:
         return xgboost
 
     def _matrix(self, x: pd.DataFrame, y: pd.Series | None = None):
-        return self._xgb().DMatrix(x[[*FEATURES, "sector"]], label=y, enable_categorical=True)
+        # Trained on whatever columns it is given; afterwards, on the same ones.
+        names = self.booster.feature_names if self.booster is not None else list(x.columns)
+        return self._xgb().DMatrix(x[names], label=y, enable_categorical=True)
 
     leaf_share = 0.004  # each leaf holds at least 0.4% of the stock-months: returns are noisy
 
     def fit(self, x: pd.DataFrame, y: pd.Series) -> Trees:
         params = {**self.params, "device": self.device,
                   "min_child_weight": max(10.0, self.leaf_share * len(x))}
+        self.booster = None
         self.booster = self._xgb().train(params, self._matrix(x, y), self.rounds)
         return self
 

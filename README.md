@@ -206,6 +206,31 @@ daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
+## Insider trades
+
+Sharadar's `insiders` table (SEC Forms 3, 4 and 5, from 2008) is in the lake and
+the daily update. What counts here is **open-market trading in ordinary shares**:
+Form 4 purchases (`P`) and sales (`S`). Option exercises, grants, tax withholding
+and gifts are not trades, and restated filings repeat ones already counted. A
+filing counts from the day it was filed, typically two days after the trade.
+
+Counts of different insiders are the dependable measure. Reported dollar values
+include typing errors worth billions, so anything built on them is capped at 5%
+of the company.
+
+- **`insider-buys`** strategy: holds up to N stocks where at least `min_buyers`
+  different insiders bought in the past `window_months`, most buyers first, and
+  keeps a holding while it still qualifies. Slots with nothing eligible stay in
+  T-bills. `officers_only` leaves out large shareholders who are neither
+  officers nor directors. Sales are ignored: insiders sell for many reasons but
+  buy for one.
+- **Model inputs**: five insider signals join the models' other 21. Before the
+  filings begin they are missing, not zero. `cg ml train` also trains the main
+  model without them and reports the difference in ranking skill, month by
+  month (`What the insider signals add`).
+- **Your stocks**: the Portfolio tab shows insider buyers and sellers over six
+  months for each holding and watchlist stock.
+
 ## Portfolio construction
 
 A strategy's picks become a portfolio through settings every strategy carries.
@@ -291,7 +316,8 @@ trained to predict each stock's return over the next month. It uses stock-factor
 default universe and the same keep-rank rule, and works everywhere the other
 strategies do: Screener, Backtest, trade lists and Ask.
 
-- **Inputs:** 21 factors per stock and month, from data public at that close:
+- **Inputs:** 26 signals per stock and month (five from insider filings, see
+  Insider trades), the other 21 from data public at that close:
   momentum (12-1, 6-1), last month's return, distance from the 52-week high,
   volatility, beta, largest daily move, size, dollar volume, turnover, five value
   ratios, four quality ratios, and revenue and asset growth. The models see each

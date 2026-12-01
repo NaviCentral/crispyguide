@@ -20,6 +20,7 @@ DEFAULT_TABLES = (
     "daily",
     "metrics",
     "events",
+    "insiders",
 )
 
 

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 from ..research.backtest import TRADE_LAG
-from ..research.data import BENCHMARK, Dataset, to_returns
+from ..research.data import BENCHMARK, INSIDER_WINDOW_DAYS, Dataset, to_returns
 from ..research.strategies import MONTH, SECTORS
 
 YEAR = 12 * MONTH
@@ -47,7 +47,17 @@ FEATURES = {
     # Growth
     "revenue_growth": "Revenue growth over the year",
     "asset_growth": "Total asset growth over the year",
+    # Insiders: open-market trades in ordinary shares, from Form 4 filings
+    "ins_buyers_3m": "Different insiders who bought in the past 3 months",
+    "ins_buyers_6m": "Different insiders who bought in the past 6 months",
+    "ins_officer_buyers_6m": "Officers and directors among the 6-month buyers",
+    "ins_sellers_6m": "Different insiders who sold in the past 6 months",
+    "ins_buy_value_6m": "Insider purchases over 6 months / market capitalisation, capped",
 }
+# Features that came from one source, so a model can be trained without them to
+# see what they add (train.py's ablations).
+GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))}
+INSIDER_VALUE_CAP = 0.05  # reported values include typing errors worth billions
 INFO = ("name", "sector", "price", "marketcap")  # carried alongside, not learned from
 
 
@@ -73,7 +83,14 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     prices = data.stock_prices_filled()
     returns = prices.pct_change(fill_method=None)
     market = data.fund_prices([BENCHMARK])[BENCHMARK].pct_change(fill_method=None)
-    snapshot = data.stock_snapshot([d for d in dates if data.calendar.get_loc(d) >= WARMUP])
+    usable = [d for d in dates if data.calendar.get_loc(d) >= WARMUP]
+    snapshot = data.stock_snapshot(usable)
+    insiders = dict(iter(data.insider_activity(usable).groupby("date")))
+    # Insider activity is known from a full window after the first filing on record;
+    # before that it is missing, not zero.
+    covered = data.insider_coverage()
+    if covered is not None:
+        covered += pd.Timedelta(days=INSIDER_WINDOW_DAYS)
     frames = []
     for date, s in snapshot.groupby("date"):
         i = data.calendar.get_loc(date)
@@ -120,6 +137,22 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
         f["revenue_growth"] = _ratio(s["revenue"], s["revenue_prior"]) - 1
         f["asset_growth"] = _ratio(s["assets"], s["assets_prior"]) - 1
 
+        if covered is not None and date >= covered:
+            wanted = ["buyers_3m", "buyers_6m", "officer_buyers_6m", "sellers_6m",
+                      "buy_value_6m"]
+            active = insiders.get(date)
+            active = (active.set_index("ticker")[wanted] if active is not None
+                      else pd.DataFrame(columns=wanted))
+            active = active.reindex(tickers).fillna(0.0)  # no filings: none traded
+            f["ins_buyers_3m"] = active["buyers_3m"]
+            f["ins_buyers_6m"] = active["buyers_6m"]
+            f["ins_officer_buyers_6m"] = active["officer_buyers_6m"]
+            f["ins_sellers_6m"] = active["sellers_6m"]
+            f["ins_buy_value_6m"] = (active["buy_value_6m"] / mcap).clip(upper=INSIDER_VALUE_CAP)
+        else:
+            for name in GROUPS["insider"]:
+                f[name] = np.nan
+
         f = f[f["mom_12_1"].notna()]  # a year of history, as stock-factors requires
         frames.append(pd.concat([s.loc[f.index, list(INFO)], f], axis=1)
                       .assign(date=date).rename_axis("ticker").reset_index())
@@ -130,12 +163,13 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     return out
 
 
-def matrix(frame: pd.DataFrame, sector: bool = False) -> pd.DataFrame:
+def matrix(frame: pd.DataFrame, sector: bool = False, names=None) -> pd.DataFrame:
     """Model inputs: each feature as its percentile rank among that date's stocks,
     centred on zero, so a model learns from relative standing rather than levels
     that drift over time. Missing stays missing. With `sector`, also the sector
-    as a category."""
-    x = frame.groupby("date")[list(FEATURES)].rank(pct=True) - 0.5
+    as a category. `names` picks the features (default all): a model trained
+    before a feature existed is still given just the ones it knows."""
+    x = frame.groupby("date")[list(names or FEATURES)].rank(pct=True) - 0.5
     if sector:
         x["sector"] = pd.Categorical(frame["sector"], categories=SECTORS)
     return x

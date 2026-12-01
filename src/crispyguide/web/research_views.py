@@ -31,10 +31,15 @@ LABELS = {
     "quality_rank": "Quality pctile",
     "score": "Score",
     "model_score": "Model pctile",
+    "buyers": "Insider buyers",
+    "officer_buyers": "Officers and directors",
+    "sellers": "Insider sellers",
+    "bought_share": "Bought / market cap",
     "part": "Part",
     "beats_cash": "Beats T-bills",
 }
-PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability"}
+PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability",
+           "bought_share"}
 DECIMAL = {"book_to_market", "momentum_rank", "value_rank", "quality_rank", "score",
            "model_score"}
 

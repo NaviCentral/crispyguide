@@ -46,9 +46,11 @@ class WalkForward:
 
 
 def walk_forward(frame: pd.DataFrame, known_on: dict, model: str, device: str = "cpu",
-                 min_train_months: int = MIN_TRAIN_MONTHS, progress=None) -> WalkForward:
-    """Out-of-sample predictions for every date with enough complete months before it."""
-    x = features.matrix(frame, sector=uses_sector(model))
+                 min_train_months: int = MIN_TRAIN_MONTHS, progress=None,
+                 names=None) -> WalkForward:
+    """Out-of-sample predictions for every date with enough complete months before it.
+    `names` limits the features the models see (default all)."""
+    x = features.matrix(frame, sector=uses_sector(model), names=names)
     y = features.target(frame)
     labelled = y.notna()
     dates = sorted(pd.Timestamp(d) for d in frame["date"].unique())
@@ -116,6 +118,33 @@ def evaluate(frame: pd.DataFrame, score: pd.Series) -> tuple[pd.DataFrame, dict]
     }
 
 
+def ablation(frame: pd.DataFrame, monthly: pd.DataFrame, without: pd.DataFrame,
+             group: str, model: str) -> dict | None:
+    """What a group of features adds: the same model's month-by-month ranking skill
+    with and without them, compared over the months those features exist. The
+    t-statistic is of the monthly differences, so it allows for both versions
+    having good and bad months together."""
+    columns = list(features.GROUPS[group])
+    exists = frame.loc[frame[columns].notna().any(axis=1), "date"]
+    if exists.empty:
+        return None
+    both = monthly.merge(without, on="date", suffixes=("", "_without"))
+    both = both[both["date"] >= exists.min()].dropna(subset=["ic", "ic_without"])
+    if len(both) < 2:
+        return None
+    gain = both["ic"] - both["ic_without"]
+    return {
+        "model": model, "features": columns, "from": str(both["date"].iloc[0].date()),
+        "months": len(both),
+        "ic_with": float(both["ic"].mean()), "ic_without": float(both["ic_without"].mean()),
+        "ic_gain": float(gain.mean()),
+        "gain_t": float(gain.mean() / gain.std() * math.sqrt(len(gain))) if gain.std() > 0
+        else None,
+        "spread_with": float(both["top_minus_bottom"].mean() * 12),
+        "spread_without": float(both["top_minus_bottom_without"].mean() * 12),
+    }
+
+
 def _json(value):
     if isinstance(value, (pd.Timestamp, datetime)):
         return str(value.date())
@@ -126,8 +155,10 @@ def _json(value):
 
 def train(data: Dataset, data_dir: Path, device: str = "cpu",
           min_train_months: int = MIN_TRAIN_MONTHS, model_names=tuple(MODELS),
-          universe: Universe = Universe(), log=print) -> dict:
-    """Train every model walk-forward, then a final model on everything; save and report."""
+          universe: Universe = Universe(), log=print, ablate=tuple(features.GROUPS)) -> dict:
+    """Train every model walk-forward, then a final model on everything; save and
+    report. For each feature group in `ablate`, the first model is also trained
+    without it, to show what the group adds."""
     calendar = data.calendar
     signals = [d for d in rebalance_dates(calendar, "monthly") if calendar.get_loc(d) >= WARMUP]
     log(f"building features for {len(signals)} month ends")
@@ -149,7 +180,7 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
         "min_train_months": min_train_months, "months": len(signals),
         "months_with_returns": complete,
     }
-    report = {**common, "models": {}}
+    report = {**common, "models": {}, "ablations": {}}
     predicted_dates = None
     for name in model_names:
         log(f"training {name} walk-forward on {device}")
@@ -183,6 +214,18 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
                                   "importance": dict(list(final.importance().items())[:8])}
         log(f"{name}: mean IC {summary.get('mean_ic', float('nan')):.3f} over "
             f"{summary['months']} months")
+        for group in ablate if name == model_names[0] else ():
+            log(f"training {name} without the {group} features, to compare")
+            rest = [f for f in FEATURES if f not in features.GROUPS[group]]
+            less = walk_forward(frame, known_on, name, device, min_train_months, names=rest)
+            less_scored = frame.merge(less.predictions, on=["date", "ticker"], how="left")
+            compared = ablation(frame, monthly, evaluate(less_scored,
+                                                         less_scored["prediction"])[0],
+                                group, name)
+            if compared:
+                report["ablations"][group] = compared
+                log(f"{group}: mean IC {compared['ic_with']:.3f} with, "
+                    f"{compared['ic_without']:.3f} without, over {compared['months']} months")
 
     on_same_months = frame["date"].isin(predicted_dates or set())
     _, summary = evaluate(frame[on_same_months], composite(frame)[on_same_months])

@@ -50,6 +50,14 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
   survivorship bias.
 - actions: corporate actions by date (dividend, split with value = new shares per
   old share, delisted, acquisitionby, tickerchangefrom/to, ...).
+- insiders: insiders' transactions in their own company's securities, from SEC Forms
+  3, 4 and 5, since 2008. date is the filing date (when it became public),
+  transactiondate when it happened. An open-market purchase of ordinary shares is
+  formtype '4', transactioncode 'P', securityadcode 'NA'; a sale is 'S' with 'ND'
+  (shares negative). Other codes are grants, option exercises, tax withholding and
+  gifts: not trades. 'RESTATED - 4' rows repeat earlier filings. Count different
+  ownername values rather than summing transactionvalue, which has typing errors
+  worth billions. isofficer / isdirector / istenpercentowner are 'Y' or 'N'.
 - sp500: S&P 500 changes (added, removed) and current/historical members.
 - metrics: one current snapshot per ticker (52-week high and low, moving averages,
   beta); it has no history, so don't backtest on it.

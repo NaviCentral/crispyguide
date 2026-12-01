@@ -50,7 +50,9 @@ def ranked(data: Dataset, model: str, dates) -> dict[pd.Timestamp, pd.DataFrame]
         fresh = features.build(data, later, universe)
         if not fresh.empty:
             fitted = MODELS[model].load(folder)
-            fresh["prediction"] = fitted.predict(features.matrix(fresh, uses_sector(model)))
+            # Given the features it was trained on, which may be fewer than exist now.
+            fresh["prediction"] = fitted.predict(
+                features.matrix(fresh, uses_sector(model), names=info.get("features")))
             frames.append(fresh)
     tables = {}
     for date, t in pd.concat(frames, ignore_index=True).groupby("date"):

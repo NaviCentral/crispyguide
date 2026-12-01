@@ -31,6 +31,8 @@ RISK_FREE = "BIL"  # 1-3 month T-bill ETF: the cash proxy and the risk-free rate
 STALE_PRICE_DAYS = 5  # a price older than this many trading days counts as missing
 FUNDAMENTALS_MAX_AGE_DAYS = 400  # ignore the latest filing when it is older than this
 ADV_WINDOW = 63  # trading days in the average dollar volume
+INSIDER_WINDOW_DAYS = 182  # calendar days of filings counted as "the past 6 months"
+INSIDER_RECENT_DAYS = 91  # and as "the past 3 months"
 
 
 def as_dates(values) -> pd.DatetimeIndex:
@@ -121,8 +123,12 @@ class Dataset:
             np.save(folder / f"{key}.npy", frame.to_numpy())
         (folder / "columns.json").write_text(json.dumps(list(prices.columns)), encoding="utf-8")
         for dates in snapshot_dates:
-            self._query_snapshot(dates).to_parquet(
-                folder / f"snapshot-{_dates_key(dates)}.parquet", index=False)
+            key = _dates_key(dates)
+            self._query_snapshot(dates).to_parquet(folder / f"snapshot-{key}.parquet",
+                                                   index=False)
+            if "insiders" in self.version:
+                self._query_insiders(dates).to_parquet(folder / f"insiders-{key}.parquet",
+                                                       index=False)
 
     def _map_shared(self, folder: Path) -> None:
         columns = json.loads((folder / "columns.json").read_text(encoding="utf-8"))
@@ -283,19 +289,95 @@ class Dataset:
         """
         if not len(dates):
             return pd.DataFrame()
+        return self._by_dates("snapshot", dates, self._query_snapshot)
+
+    def _by_dates(self, kind: str, dates, query) -> pd.DataFrame:
+        """A frame that depends on a list of dates: queried each time, or with
+        memoize kept, and read from the shared folder when it was exported there."""
         if not self.memoize:
-            return self._query_snapshot(dates)
+            return query(dates)
         key = _dates_key(dates)
 
         def load():
-            file = self.shared / f"snapshot-{key}.parquet" if self.shared else None
+            file = self.shared / f"{kind}-{key}.parquet" if self.shared else None
             if file is not None and file.exists():
-                snap = pd.read_parquet(file)
-                snap["date"] = as_dates(snap["date"])
-                return snap
-            return self._query_snapshot(dates)
+                frame = pd.read_parquet(file)
+                frame["date"] = as_dates(frame["date"])
+                return frame
+            return query(dates)
 
-        return self._cached(("snapshot", key), load)
+        return self._cached((kind, key), load)
+
+    def insider_coverage(self) -> pd.Timestamp | None:
+        """The first day with insider filings in the lake, or None without the table.
+        Before it (plus a window's length) insider activity is unknown, not zero."""
+        if "insiders" not in self.version:
+            return None
+
+        def load():
+            first = self.query("SELECT min(date) AS first FROM insiders")["first"].iloc[0]
+            return pd.DataFrame({"first": [pd.Timestamp(first)]})
+
+        return self._cached("insider_coverage", load)["first"].iloc[0]
+
+    def insider_activity(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """Open-market buying and selling of ordinary shares by each company's insiders,
+        from Form 4 filings made public on or before each date.
+
+        One row per date and ticker that had any: buyers_3m and buyers_6m (different
+        insiders who bought in the past 91 and 182 days), officer_buyers_3m and _6m
+        (officers and directors among them, leaving out large shareholders who are
+        neither), sellers_3m and _6m, and buy_value_3m, buy_value_6m and
+        sell_value_6m in dollars as reported. A ticker with no row had none.
+
+        Counts are the dependable part: reported values include typing errors (a
+        purchase "worth" $9.9 billion at $100,000 a share), so cap anything built
+        from them. Option exercises, grants, gifts and tax withholding are not
+        open-market trades and are left out, as are restated filings, which repeat
+        ones already counted.
+        """
+        columns = ["date", "ticker", "buyers_3m", "buyers_6m", "officer_buyers_3m",
+                   "officer_buyers_6m", "sellers_3m", "sellers_6m", "buy_value_3m",
+                   "buy_value_6m", "sell_value_6m"]
+        if not len(dates) or "insiders" not in self.version:
+            return pd.DataFrame(columns=columns)
+        return self._by_dates("insiders", dates, self._query_insiders)[columns]
+
+    def _query_insiders(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        frame = self.query(
+            f"""
+            WITH rd AS (SELECT CAST(unnest($dates) AS DATE) AS asof),
+            tx AS (
+                SELECT ticker, date AS filed, ownername, transactioncode AS code,
+                       abs(transactionvalue) AS value,
+                       (isofficer = 'Y' OR isdirector = 'Y') AS inside
+                FROM insiders
+                WHERE formtype = '4'
+                  AND ((transactioncode = 'P' AND securityadcode = 'NA')
+                    OR (transactioncode = 'S' AND securityadcode = 'ND'))
+            )
+            SELECT day AS date, ticker,
+                   count(DISTINCT ownername) FILTER (code = 'P' AND recent) AS buyers_3m,
+                   count(DISTINCT ownername) FILTER (code = 'P') AS buyers_6m,
+                   count(DISTINCT ownername) FILTER (code = 'P' AND inside AND recent)
+                       AS officer_buyers_3m,
+                   count(DISTINCT ownername) FILTER (code = 'P' AND inside) AS officer_buyers_6m,
+                   count(DISTINCT ownername) FILTER (code = 'S' AND recent) AS sellers_3m,
+                   count(DISTINCT ownername) FILTER (code = 'S') AS sellers_6m,
+                   coalesce(sum(value) FILTER (code = 'P' AND recent), 0) AS buy_value_3m,
+                   coalesce(sum(value) FILTER (code = 'P'), 0) AS buy_value_6m,
+                   coalesce(sum(value) FILTER (code = 'S'), 0) AS sell_value_6m
+            FROM (SELECT rd.asof AS day, tx.*,
+                         tx.filed > rd.asof - INTERVAL {INSIDER_RECENT_DAYS} DAY AS recent
+                  FROM rd JOIN tx ON tx.filed <= rd.asof
+                                 AND tx.filed > rd.asof - INTERVAL {INSIDER_WINDOW_DAYS} DAY)
+            GROUP BY 1, 2
+            ORDER BY 1, 2
+            """,
+            {"dates": [pd.Timestamp(d).date() for d in dates]},
+        )
+        frame["date"] = as_dates(frame["date"])
+        return frame
 
     def _query_snapshot(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
         snap = self.query(

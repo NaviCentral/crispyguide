@@ -558,6 +558,130 @@ class MlStocks:
             return ""
 
 
+# ---------------------------------------------------------------- insider buying
+
+INSIDER_VALUE_CAP = 0.05  # purchases above 5% of the company are typing errors
+
+
+@dataclass(frozen=True)
+class InsiderBuysParams:
+    top_n: int = param(
+        20, "Most stocks held. Each gets an equal slot; slots with nothing eligible stay "
+            "in T-bills, so a quiet month doesn't concentrate the portfolio.")
+    window_months: int = param(
+        6, "Count insider purchases filed in the past this many months.", choices=(3, 6))
+    min_buyers: int = param(
+        2, "Fewest different insiders who must have bought. Two or more buying "
+           "independently (a cluster) says more than one person's purchase.")
+    officers_only: bool = param(
+        False, "Count only officers and directors, leaving out large shareholders who are "
+               "neither (funds and activists file the same form).")
+    rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly",))
+    cost_bps: float = param(
+        10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
+    )
+    min_price: float = param(5.0, "Minimum share price, USD.")
+    min_mcap: float = param(300.0, "Minimum market capitalisation, USD millions.", step=50.0)
+    min_adv: float = param(
+        2.0, "Minimum average daily dollar volume over 3 months, USD millions.", step=0.5
+    )
+    max_sector: float = max_sector_param()
+    weighting: str = weighting_param()
+    max_weight: float = max_weight_param()
+    vol_target: float = vol_target_param()
+
+
+class InsiderBuys:
+    name = "insider-buys"
+    title = "Insider buying"
+    description = (
+        "US common stocks whose own insiders have been buying shares on the open market, "
+        "from Form 4 filings as they became public. Holds up to N of those with enough "
+        "different buyers, most buyers first, and keeps a holding while it still "
+        "qualifies. Option exercises, grants and gifts don't count, and sales are ignored: "
+        "insiders sell for many reasons but buy for one. The filings start in 2008."
+    )
+    warmup = 3 * MONTH
+    uses_stock_panels = True
+    uses_snapshots = True
+    factor_columns = ("score",)
+    display_columns = ("rank", "name", "sector", "price", "marketcap", "buyers",
+                       "officer_buyers", "sellers", "bought_share", "score")
+
+    def __init__(self, params: InsiderBuysParams | None = None):
+        self.params = validate(params or InsiderBuysParams())
+        p = self.params
+        if p.top_n < 1 or p.min_buyers < 1:
+            raise ValueError("top_n and min_buyers must be at least 1")
+        check_construction(p)
+
+    def extra_symbols(self) -> list[str]:
+        return [RISK_FREE]
+
+    def available_from(self, data: Dataset) -> pd.Timestamp:
+        first = data.insider_coverage()
+        if first is None:
+            raise ValueError("the lake has no insiders table: run `cg update`")
+        return first + pd.Timedelta(days=31 * self.params.window_months)
+
+    def prices(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_prices()
+
+    def returns(self, data: Dataset) -> pd.DataFrame:
+        return data.stock_returns()
+
+    def rank(self, data: Dataset, dates) -> dict[pd.Timestamp, pd.DataFrame]:
+        p = self.params
+        start = self.available_from(data)
+        window = f"{p.window_months}m"
+        snapshot = data.stock_snapshot(dates)
+        activity = dict(iter(data.insider_activity(dates).groupby("date")))
+        tables = {}
+        for date, s in snapshot.groupby("date"):
+            if date < start:
+                continue  # not a full window of filings yet
+            s = s.set_index("ticker")
+            s = s[
+                (s["price"] >= p.min_price)
+                & (s["marketcap"] >= p.min_mcap)
+                & (s["adv"] >= p.min_adv * 1e6)
+                & (s["adv_days"] >= 50)
+                & s["sector"].notna()
+            ].copy()
+            if s.empty:
+                continue
+            numbers = ["buyers_3m", "buyers_6m", "officer_buyers_3m", "officer_buyers_6m",
+                       "sellers_3m", "sellers_6m", "buy_value_3m", "buy_value_6m"]
+            active = activity.get(date)
+            active = (active.set_index("ticker")[numbers] if active is not None
+                      else pd.DataFrame(columns=numbers))
+            active = active.reindex(s.index).fillna(0.0)  # no filings: none traded
+            s["buyers"] = active[f"buyers_{window}"].astype(int)
+            s["officer_buyers"] = active[f"officer_buyers_{window}"].astype(int)
+            s["sellers"] = active[f"sellers_{window}"].astype(int)
+            # Reported values include typing errors worth billions, hence the cap.
+            s["bought_share"] = (active[f"buy_value_{window}"] / (s["marketcap"] * 1e6)).clip(
+                upper=INSIDER_VALUE_CAP)
+            counted = s["officer_buyers"] if p.officers_only else s["buyers"]
+            s["eligible"] = counted >= p.min_buyers
+            # Most buyers first; among equals, the larger purchases relative to the company.
+            s["score"] = counted + 0.99 * s["bought_share"] / INSIDER_VALUE_CAP
+            s["rank"] = s["score"].rank(ascending=False, method="first").astype(int)
+            tables[date] = s.sort_values("rank")
+        return tables
+
+    def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
+        p = self.params
+        eligible = table[table["eligible"]]
+        picks = top_with_buffer(eligible["rank"], previous, p.top_n, len(table),
+                                eligible.get("sector"), p.max_sector)
+        weights = pd.Series(1.0 / p.top_n, index=picks.index)
+        cash = 1.0 - weights.sum()
+        if cash > 1e-9:
+            weights[RISK_FREE] = cash
+        return weights
+
+
 # ---------------------------------------------------------------- core and sleeve
 
 # The portfolios a blend is made of: a strategy and the settings that differ from
@@ -668,6 +792,7 @@ STRATEGIES = {cls.name: (cls, params) for cls, params in [
     (StockFactors, StockFactorParams),
     (EtfRotation, EtfRotationParams),
     (MlStocks, MlStockParams),
+    (InsiderBuys, InsiderBuysParams),
     (Blend, BlendParams),
 ]}
 
