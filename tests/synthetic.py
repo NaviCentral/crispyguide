@@ -24,6 +24,7 @@ PRIMARY_KEYS = {
     "rates": ["date"],
     "macro": ["series", "date", "known_from"],
     "filing_changes": ["accession"],
+    "events": ["ticker", "date"],
 }
 SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
@@ -112,7 +113,11 @@ def synthetic_tables(fund_drift=0.0004):
                 {"ticker": ticker, "dimension": "ARQ", "calendardate": q,
                  "date": q + pd.Timedelta(days=35), "fiscalperiod": f"{q.year}-Q{q.quarter}",
                  "revenue": size * fx, "netinc": 0.1 * size * fx, "eps": 1.25 * fx,
-                 "fcf": 0.08 * size * fx, "debt": 2e8 * fx, "equity": 5e8 * fx, "fxusd": fx}
+                 "fcf": 0.08 * size * fx, "debt": 2e8 * fx, "equity": 5e8 * fx, "fxusd": fx,
+                 # In dollars, and different each quarter and for each stock (by a rule,
+                 # not a random draw).
+                 "netinccmnusd": 0.1 * size * (1 + 0.05 * ((7 * k + 3 * (4 * q.year + q.quarter))
+                                                           % 11 - 5))}
             )
         tickers.append({"table": "stocks", "ticker": ticker, "name": f"Stock {k}",
                         "exchange": "NYSE", "category": "Domestic Common Stock",
@@ -143,6 +148,7 @@ def synthetic_tables(fund_drift=0.0004):
         "actions": actions,
         "insiders": insider_filings(closes_of),
         "filing_changes": filing_changes(),
+        "events": results_announcements(),
         "sp500": pd.DataFrame(
             [{"date": DATES[100], "action": "historical", "ticker": t} for t in SP500]
             + [{"date": DATES[-1], "action": "current", "ticker": t} for t in SP500[:-1]]),
@@ -193,6 +199,22 @@ def insider_filings(closes_of):
     file("S20", 300, "Opt Olga", ad="DA")  # an option, not shares
     file("S20", 300, "Grant Gus", code="A")  # a grant, not a purchase
     file("S20", 300, "Able Ann", form="RESTATED - 4")  # repeats a filing
+    return pd.DataFrame(rows)
+
+
+ANNOUNCED_FROM = 25  # stock k announces results on day ANNOUNCED_FROM + k % 15, then
+ANNOUNCED_EVERY = 63  # every quarter after
+
+
+def results_announcements():
+    """8-K filings: each stock's quarterly results (event code 22, with exhibits),
+    and for each a filing about something else that must not count."""
+    rows = []
+    for k in range(40):
+        last = 300 if k == 39 else len(DATES)  # S39 delists
+        for day in range(ANNOUNCED_FROM + k % 15, last, ANNOUNCED_EVERY):
+            rows.append({"ticker": f"S{k:02d}", "date": DATES[day], "eventcodes": "22|91"})
+        rows.append({"ticker": f"S{k:02d}", "date": DATES[10 + k % 7], "eventcodes": "52|81"})
     return pd.DataFrame(rows)
 
 

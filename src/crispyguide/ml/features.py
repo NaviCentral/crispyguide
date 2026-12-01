@@ -15,7 +15,13 @@ import numpy as np
 import pandas as pd
 
 from ..research.backtest import TRADE_LAG
-from ..research.data import BENCHMARK, INSIDER_WINDOW_DAYS, Dataset, to_returns
+from ..research.data import (
+    BENCHMARK,
+    EARNINGS_FRESH_DAYS,
+    INSIDER_WINDOW_DAYS,
+    Dataset,
+    to_returns,
+)
 from ..research.strategies import MONTH, SECTORS
 
 YEAR = 12 * MONTH
@@ -56,11 +62,21 @@ FEATURES = {
     # Filings: the latest annual report's risk factors against the previous year's
     "fil_risk_same": "How closely the risk factors repeat last year's (similarity of word counts)",
     "fil_risk_new": "Share of the risk-factor passages that are new this year, by meaning",
+    # Earnings: the latest results announcement, and the quarter it reported
+    "ern_reaction": "Return less the market's over the 3 days around the latest results "
+                    "announcement",
+    "ern_surprise": "Change in quarterly net income from the same quarter a year earlier / "
+                    "market capitalisation",
+    # Issuance: the change in shares outstanding, with splits taken out
+    "iss_shares_1y": "Growth in shares outstanding over a year (issues less buybacks)",
+    "iss_shares_3y": "Growth in shares outstanding over three years",
 }
 # Features that came from one source, so a model can be trained with and without
 # them to see what they add (train.py's ablations).
 GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_")),
-          "filings": tuple(name for name in FEATURES if name.startswith("fil_"))}
+          "filings": tuple(name for name in FEATURES if name.startswith("fil_")),
+          "earnings": tuple(name for name in FEATURES if name.startswith("ern_")),
+          "issuance": tuple(name for name in FEATURES if name.startswith("iss_"))}
 # Groups still on trial: built and tested in every training run, but not given to
 # the models that rank stocks until they have shown they help. The insider signals
 # are here because, over 219 months, they left XGBoost's ranking skill no better
@@ -68,7 +84,10 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # companies, where insider buying has carried no signal.
 # The filings signals (how much a company rewrote its risk factors) are new: a study
 # of fifths found the biggest rewriters lagging, and this is where that is tested.
-CANDIDATES = ("insider", "filings")
+# The earnings signals (stocks keep drifting the way they moved on their results) and
+# the issuance signals (companies that issue shares lag, those that buy back lead)
+# are among the best documented effects, and new here: on trial like the rest.
+CANDIDATES = ("insider", "filings", "earnings", "issuance")
 
 
 def production() -> list[str]:
@@ -105,6 +124,19 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     snapshot = data.stock_snapshot(usable)
     insiders = dict(iter(data.insider_activity(usable).groupby("date")))
     reports = dict(iter(data.filing_changes(usable).groupby("date")))
+    reactions = dict(iter(data.earnings_reactions(usable).groupby("date")))
+    announced_from = data.earnings_coverage()
+    if announced_from is not None:  # a full window after the record begins
+        first = min(data.calendar.get_loc(announced_from) + EARNINGS_FRESH_DAYS,
+                    len(data.calendar) - 1)
+        announced_from = data.calendar[first]
+    quarters = dict(iter(data.quarterly_earnings(usable).groupby("date")))
+    # Shares outstanding now, a year ago and three years ago, for every date at once.
+    back = {d: [data.calendar[i - n] if i >= n else None for n in (YEAR, 3 * YEAR)]
+            for d in usable for i in [data.calendar.get_loc(d)]}
+    wanted_days = {d for d in usable} | {b for pair in back.values() for b in pair if b is not None}
+    counts = data.share_counts(sorted(wanted_days))
+    shares = dict(iter(counts.set_index("ticker").groupby("date")["shares"])) if len(counts) else {}
     # Insider activity is known from a full window after the first filing on record;
     # before that it is missing, not zero.
     covered = data.insider_coverage()
@@ -179,6 +211,29 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
                   else pd.DataFrame(columns=["risk_cosine", "risk_new_share"]))
         f["fil_risk_same"] = report["risk_cosine"].reindex(tickers)
         f["fil_risk_new"] = report["risk_new_share"].reindex(tickers)
+
+        # Earnings. Before announcements are on record a missing reaction says
+        # nothing; after, it means no announcement in the past three months.
+        moved = reactions.get(date)
+        if announced_from is not None and date >= announced_from and moved is not None:
+            f["ern_reaction"] = moved.set_index("ticker")["reaction"].reindex(tickers)
+        else:
+            f["ern_reaction"] = np.nan
+        quarter = quarters.get(date)
+        if quarter is not None:
+            quarter = quarter.set_index("ticker").reindex(tickers)
+            f["ern_surprise"] = (quarter["earned"] - quarter["earned_prior"]) / mcap
+        else:
+            f["ern_surprise"] = np.nan
+
+        # Issuance: log growth in shares outstanding, splits taken out.
+        held = shares.get(date)
+        for name, earlier in zip(("iss_shares_1y", "iss_shares_3y"), back[date]):
+            before = shares.get(earlier) if earlier is not None else None
+            if held is None or before is None:
+                f[name] = np.nan
+                continue
+            f[name] = np.log(held.reindex(tickers) / before.reindex(tickers))
 
         f = f[f["mom_12_1"].notna()]  # a year of history, as stock-factors requires
         frames.append(pd.concat([s.loc[f.index, list(INFO)], f], axis=1)

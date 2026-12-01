@@ -45,6 +45,12 @@ INSIDER_DEAL_BUYERS = 4  # this many insiders, same day and price: an offering
 INSIDER_PRICE_BAND = (0.8, 1.25)  # of that day's close; outside it, not a market trade
 INSIDER_SEASONING_DAYS = 365  # after listing, while IPO allocations are still being filed
 FILING_FRESH_DAYS = 365  # an annual report counts until the next one is due
+# Results announcements: 8-K filings under "Results of Operations and Financial
+# Condition" (the vendor's event code 22), which is where earnings are released.
+EARNINGS_EVENT = "22"
+EARNINGS_WINDOW = (1, 1)  # trading days before and after the announcement day
+EARNINGS_FRESH_DAYS = 63  # trading days an announcement's reaction counts for
+QUARTER_FRESH_DAYS = 135  # calendar days a quarterly filing counts as the latest
 FILING_MEASURES = ("risk_cosine", "risk_jaccard", "risk_semantic", "risk_new_share",
                    "risk_dropped_share", "risk_length_change", "sim_cosine", "mdna_cosine")
 
@@ -245,6 +251,124 @@ class Dataset:
             return both.reindex(self.calendar)
 
         return self._cached("rates", load)
+
+    def _earnings_events(self) -> pd.DataFrame:
+        """Every results announcement of a candidate stock: ticker, row (the trading
+        day of the announcement, as an index into the calendar; the next trading day
+        when it came on a day the market was shut), known (the row its reaction
+        window ends) and reaction: the stock's return less the benchmark's from the
+        close before the window to the close that ends it."""
+
+        def load():
+            columns = ["ticker", "row", "known", "reaction"]
+            if "events" not in self.version:
+                return pd.DataFrame(columns=columns)
+            events = self.query(
+                "SELECT ticker, date FROM events "
+                "WHERE list_contains(string_split(eventcodes, '|'), $code) ORDER BY date, ticker",
+                {"code": EARNINGS_EVENT})
+            prices = self.stock_prices_filled()
+            before, after = EARNINGS_WINDOW
+            column = prices.columns.get_indexer(events["ticker"])
+            row = self.calendar.searchsorted(as_dates(events["date"]))
+            usable = (column >= 0) & (row - before - 1 >= 0) & (row + after < len(self.calendar))
+            events, column, row = events[usable], column[usable], row[usable]
+            values = prices.to_numpy()
+            market = self.fund_prices([BENCHMARK])[BENCHMARK].ffill().to_numpy()
+            start, end = row - before - 1, row + after
+            reaction = (values[end, column] / values[start, column]
+                        - market[end] / market[start])
+            out = pd.DataFrame({"ticker": events["ticker"].to_numpy(), "row": row,
+                                "known": end, "reaction": reaction})
+            return out.dropna(subset=["reaction"]).sort_values(["known", "row"])[columns]
+
+        return self._cached("earnings_events", load)
+
+    def earnings_coverage(self) -> pd.Timestamp | None:
+        """The first day with a results announcement on record, or None without any.
+        Before it a missing reaction means the record hadn't begun."""
+        events = self._earnings_events()
+        return None if events.empty else self.calendar[int(events["row"].min())]
+
+    def earnings_reactions(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """How each stock moved, against the market, around its latest results
+        announcement: date, ticker, reaction, days (trading days since the
+        announcement). Only announcements whose window had closed by the date and
+        that came within the past EARNINGS_FRESH_DAYS; a stock with none has no row."""
+        events = self._earnings_events()
+        frames = []
+        for date in dates:
+            i = self.calendar.get_loc(pd.Timestamp(date))
+            seen = events[(events["known"] <= i) & (events["row"] >= i - EARNINGS_FRESH_DAYS)]
+            latest = seen.groupby("ticker", sort=False).last()
+            frames.append(pd.DataFrame({
+                "date": pd.Timestamp(date), "ticker": latest.index,
+                "reaction": latest["reaction"].to_numpy(),
+                "days": i - latest["row"].to_numpy()}))
+        if not frames:
+            return pd.DataFrame(columns=["date", "ticker", "reaction", "days"])
+        return pd.concat(frames, ignore_index=True)
+
+    def quarterly_earnings(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """Each stock's latest quarterly net income to common shareholders (USD, as
+        first reported) filed by each date and within QUARTER_FRESH_DAYS, with the
+        same quarter's a year earlier if that was public too: date, ticker, filed,
+        earned, earned_prior."""
+        if not len(dates):
+            return pd.DataFrame(columns=["date", "ticker", "filed", "earned", "earned_prior"])
+        return self._by_dates("quarterly", dates, self._query_quarterly)
+
+    def _query_quarterly(self, dates) -> pd.DataFrame:
+        frame = self.query(
+            f"""
+            WITH rd AS (SELECT CAST(unnest($dates) AS DATE) AS asof),
+            latest AS (
+                SELECT rd.asof, f.ticker, f.calendardate, f.date AS filed,
+                       f.netinccmnusd AS earned
+                FROM rd JOIN fundamentals f
+                  ON f.dimension = 'ARQ' AND f.date <= rd.asof
+                 AND f.date > rd.asof - INTERVAL {QUARTER_FRESH_DAYS} DAY
+                QUALIFY row_number() OVER (
+                    PARTITION BY rd.asof, f.ticker ORDER BY f.calendardate DESC, f.date DESC) = 1
+            ),
+            prior AS (
+                SELECT latest.asof, latest.ticker, p.netinccmnusd AS earned_prior
+                FROM latest JOIN fundamentals p
+                  ON p.ticker = latest.ticker AND p.dimension = 'ARQ' AND p.date <= latest.asof
+                 AND p.calendardate = CAST(latest.calendardate - INTERVAL 1 YEAR AS DATE)
+                QUALIFY row_number() OVER (
+                    PARTITION BY latest.asof, latest.ticker ORDER BY p.date DESC) = 1
+            )
+            SELECT latest.asof AS date, latest.ticker, latest.filed, latest.earned,
+                   prior.earned_prior
+            FROM latest LEFT JOIN prior
+              ON prior.asof = latest.asof AND prior.ticker = latest.ticker
+            ORDER BY latest.asof, latest.ticker
+            """, {"dates": [pd.Timestamp(d).date() for d in dates]})
+        for column in ("date", "filed"):
+            frame[column] = as_dates(frame[column])
+        return frame
+
+    def share_counts(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """Each stock's shares outstanding on each date, in today's shares: market
+        value over the split-adjusted price, so a split changes nothing and an
+        issue or a buyback does. Columns: date, ticker, shares (millions)."""
+        if not len(dates) or "daily" not in self.version:
+            return pd.DataFrame(columns=["date", "ticker", "shares"])
+        return self._by_dates("shares", dates, self._query_shares)
+
+    def _query_shares(self, dates) -> pd.DataFrame:
+        frame = self.query(
+            """
+            WITH days AS (SELECT CAST(unnest($dates) AS DATE) AS date)
+            SELECT d.date, d.ticker, d.marketcap / s.close AS shares
+            FROM days JOIN daily d ON d.date = days.date
+            JOIN stocks s ON s.ticker = d.ticker AND s.date = d.date
+            WHERE d.marketcap > 0 AND s.close > 0
+            ORDER BY d.date, d.ticker
+            """, {"dates": sorted({pd.Timestamp(d).date() for d in dates})})
+        frame["date"] = as_dates(frame["date"])
+        return frame
 
     def filing_changes(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
         """How each company's latest annual report differs from the one before, as

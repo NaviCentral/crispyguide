@@ -41,7 +41,20 @@ def rewrite_after(tables, cutoff):
     late["date"] = cutoff + pd.Timedelta(days=1)
     for column in ("ebit", "gp", "revenue", "netinc", "ncfo", "fcf", "equity"):
         late[column] = 1e12
-    tables["fundamentals"] = pd.concat([fundamentals, late])
+    # And a quarter filed the day after, with profits as large.
+    quarter = fundamentals[fundamentals["dimension"] == "ARQ"].groupby("ticker").tail(1).copy()
+    quarter["calendardate"] = quarter["calendardate"] + pd.offsets.QuarterEnd(1)
+    quarter["date"] = cutoff + pd.Timedelta(days=1)
+    quarter["netinccmnusd"] = 1e12
+    tables["fundamentals"] = pd.concat([fundamentals, late, quarter])
+    # Every company announces results on the day itself (its reaction isn't complete
+    # until the day after) and the day after.
+    events = tables["events"]
+    companies = events["ticker"].drop_duplicates()
+    extra = [pd.DataFrame({"ticker": companies, "date": cutoff + pd.Timedelta(days=days),
+                           "eventcodes": "22"}) for days in (0, 1)]
+    tables["events"] = pd.concat([events, *extra]).drop_duplicates(["ticker", "date"],
+                                                                   keep="last")
     # And every company files a rewritten annual report: on the day itself (which
     # may be after the close) and the day after.
     reports = tables["filing_changes"]
@@ -60,7 +73,9 @@ def test_features_use_only_what_was_public_on_the_date(tmp_path):
     before = features.build(data, [signal])
     rewritten = build_lake(tmp_path / "rewritten", rewrite_after(synthetic_tables(), signal))
     after = features.build(rewritten, [signal])
-    assert len(before) > 20 and before[list(features.FEATURES)].notna().mean().min() > 0.5
+    # Every signal has values here, bar the one that needs three years of history.
+    shown = [name for name in features.FEATURES if name != "iss_shares_3y"]
+    assert len(before) > 20 and before[shown].notna().mean().min() > 0.5
     pd.testing.assert_frame_equal(before, after)
 
 
