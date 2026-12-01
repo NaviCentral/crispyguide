@@ -297,7 +297,11 @@ class EtfRotation:
                 }
             )
             returns["score"] = returns.mean(axis=1, skipna=False)
+            # Before the T-bill fund existed (mid-2007), cash earns nothing: a pick has
+            # to have positive momentum to beat it.
             cash_score = returns.loc[RISK_FREE, "score"]
+            if pd.isna(cash_score):
+                cash_score = 0.0
             table = returns.drop(RISK_FREE).dropna(subset=["score"])
             if table.empty:
                 continue

@@ -119,3 +119,30 @@ def test_bad_parameters_are_reported_by_name():
         strategies.make("etf-rotation", {"universe": "crypto"})
     with pytest.raises(ValueError, match="unknown parameter"):
         strategies.make("etf-rotation", {"nope": "1"})
+
+
+def test_price_panels_hold_exactly_the_rows(tmp_path):
+    tables = synthetic_tables()
+    stocks = tables["stocks"]
+    stocks.loc[stocks.index[5], "closeadj"] = None  # a missing price stays missing
+    data = build_lake(tmp_path / "lake", tables)
+    long = data.query("SELECT ticker, date, closeadj FROM stocks")
+    long["date"] = pd.to_datetime(long["date"]).dt.as_unit("ns")
+    expected = long.pivot(index="date", columns="ticker", values="closeadj").reindex(data.calendar)
+    expected.columns.name = None
+    got = data._wide("SELECT ticker, date, closeadj FROM stocks", {})
+    pd.testing.assert_frame_equal(got, expected, check_index_type=False, check_column_type=False,
+                                  check_freq=False)
+    assert got.isna().sum().sum() == expected.isna().sum().sum() > 0
+
+
+def test_etf_rotation_before_the_tbill_fund_existed(tmp_path):
+    tables = synthetic_tables()
+    funds = tables["funds"]
+    tables["funds"] = funds[~((funds["ticker"] == "BIL") & (funds["date"] < DATES[330]))]
+    data = build_lake(tmp_path / "lake", tables)
+    strategy = strategies.make("etf-rotation")
+    date = data.calendar[300]  # BIL has no prices yet
+    table = strategy.rank(data, [date])[date]
+    # Cash counts as earning nothing, so funds with positive momentum are held.
+    assert table["beats_cash"].equals(table["score"] > 0) and table["beats_cash"].any()

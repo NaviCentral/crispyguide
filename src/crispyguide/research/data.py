@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from contextlib import closing
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .. import store
@@ -94,11 +95,29 @@ class Dataset:
         return as_dates(dates["date"])
 
     def _wide(self, sql: str, params: dict, column: str = "closeadj") -> pd.DataFrame:
-        long = self.query(sql, params)
-        long["date"] = as_dates(long["date"])
-        wide = long.pivot(index="date", columns="ticker", values=column)
-        wide.columns.name = None
-        return wide.reindex(self.calendar)
+        """Rows of (ticker, date, column) from `sql` as a dates x tickers panel on the calendar.
+
+        With full history that's tens of millions of rows. A pandas pivot of them
+        needs about ten times the panel's memory, so DuckDB numbers the tickers and
+        hands over plain arrays, which fill the panel directly.
+        """
+        with closing(store.connect(self.lake, sandbox=True)) as con:
+            tickers = [r[0] for r in con.execute(
+                f"SELECT DISTINCT ticker FROM ({sql}) ORDER BY ticker", params).fetchall()]
+            got = con.execute(
+                f"""
+                WITH src AS ({sql}),
+                codes AS (SELECT ticker, CAST(row_number() OVER (ORDER BY ticker) - 1 AS INTEGER)
+                          AS code FROM (SELECT DISTINCT ticker FROM src))
+                SELECT codes.code, src.date, CAST(src.{column} AS DOUBLE) AS value
+                FROM src JOIN codes USING (ticker)
+                """, params).fetchnumpy()
+        values = np.ma.filled(got["value"], np.nan)
+        rows = self.calendar.get_indexer(as_dates(got["date"]))
+        keep = rows >= 0  # dates off the SPY calendar are dropped, as before
+        wide = np.full((len(self.calendar), len(tickers)), np.nan)
+        wide[rows[keep], np.asarray(got["code"])[keep]] = values[keep]
+        return pd.DataFrame(wide, index=self.calendar, columns=pd.Index(tickers, dtype=object))
 
     def stock_prices(self) -> pd.DataFrame:
         """Adjusted closes for every candidate stock, live or delisted: dates x tickers."""
