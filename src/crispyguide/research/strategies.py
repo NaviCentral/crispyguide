@@ -566,24 +566,27 @@ INSIDER_VALUE_CAP = 0.05  # purchases above 5% of the company are typing errors
 @dataclass(frozen=True)
 class InsiderBuysParams:
     top_n: int = param(
-        20, "Most stocks held. Each gets an equal slot; slots with nothing eligible stay "
+        30, "Most stocks held. Each gets an equal slot; slots with nothing eligible stay "
             "in T-bills, so a quiet month doesn't concentrate the portfolio.")
     window_months: int = param(
-        6, "Count insider purchases filed in the past this many months.", choices=(3, 6))
+        3, "Count insider purchases filed in the past this many months.", choices=(3, 6))
     min_buyers: int = param(
         2, "Fewest different insiders who must have bought. Two or more buying "
            "independently (a cluster) says more than one person's purchase.")
     officers_only: bool = param(
-        False, "Count only officers and directors, leaving out large shareholders who are "
-               "neither (funds and activists file the same form).")
+        True, "Count only officers and directors, leaving out large shareholders who are "
+              "neither (funds and activists file the same form).")
     rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly",))
     cost_bps: float = param(
-        10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
-    )
-    min_price: float = param(5.0, "Minimum share price, USD.")
-    min_mcap: float = param(300.0, "Minimum market capitalisation, USD millions.", step=50.0)
+        25.0, "Trading cost per side in basis points of the amount traded. Higher than the "
+              "other strategies': small companies have wider spreads.")
+    min_price: float = param(2.0, "Minimum share price, USD.")
+    min_mcap: float = param(50.0, "Minimum market capitalisation, USD millions.", step=50.0)
+    max_mcap: float = param(
+        1000.0, "Maximum market capitalisation, USD millions (0 = no limit). Insider buying "
+                "has been followed by better returns only in smaller companies.", step=250.0)
     min_adv: float = param(
-        2.0, "Minimum average daily dollar volume over 3 months, USD millions.", step=0.5
+        0.2, "Minimum average daily dollar volume over 3 months, USD millions.", step=0.1
     )
     max_sector: float = max_sector_param()
     weighting: str = weighting_param()
@@ -595,11 +598,13 @@ class InsiderBuys:
     name = "insider-buys"
     title = "Insider buying"
     description = (
-        "US common stocks whose own insiders have been buying shares on the open market, "
-        "from Form 4 filings as they became public. Holds up to N of those with enough "
-        "different buyers, most buyers first, and keeps a holding while it still "
-        "qualifies. Option exercises, grants and gifts don't count, and sales are ignored: "
-        "insiders sell for many reasons but buy for one. The filings start in 2008."
+        "Smaller US companies whose own officers and directors have been buying shares on "
+        "the open market, from Form 4 filings as they became public. Holds up to N of those "
+        "with enough different buyers, most buyers first, and keeps a holding while it still "
+        "qualifies. Offerings where insiders are allocated shares, option exercises, grants "
+        "and gifts don't count, and sales are ignored: insiders sell for many reasons but buy "
+        "for one. Since 2008, such buying has been followed by better returns in companies "
+        "under about $1 billion, and not in larger ones."
     )
     warmup = 3 * MONTH
     uses_stock_panels = True
@@ -613,6 +618,8 @@ class InsiderBuys:
         p = self.params
         if p.top_n < 1 or p.min_buyers < 1:
             raise ValueError("top_n and min_buyers must be at least 1")
+        if 0 < p.max_mcap <= p.min_mcap:
+            raise ValueError("max_mcap must be above min_mcap, or 0 for no limit")
         check_construction(p)
 
     def extra_symbols(self) -> list[str]:
@@ -644,6 +651,7 @@ class InsiderBuys:
             s = s[
                 (s["price"] >= p.min_price)
                 & (s["marketcap"] >= p.min_mcap)
+                & ((s["marketcap"] <= p.max_mcap) if p.max_mcap > 0 else True)
                 & (s["adv"] >= p.min_adv * 1e6)
                 & (s["adv_days"] >= 50)
                 & s["sector"].notna()
@@ -659,7 +667,7 @@ class InsiderBuys:
             s["buyers"] = active[f"buyers_{window}"].astype(int)
             s["officer_buyers"] = active[f"officer_buyers_{window}"].astype(int)
             s["sellers"] = active[f"sellers_{window}"].astype(int)
-            # Reported values include typing errors worth billions, hence the cap.
+            # Share counts in filings include typing errors, hence the cap.
             s["bought_share"] = (active[f"buy_value_{window}"] / (s["marketcap"] * 1e6)).clip(
                 upper=INSIDER_VALUE_CAP)
             counted = s["officer_buyers"] if p.officers_only else s["buyers"]

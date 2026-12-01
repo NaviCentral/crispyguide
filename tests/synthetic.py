@@ -22,6 +22,7 @@ PRIMARY_KEYS = {
     "insiders": ["ticker", "date", "formtype", "ownername", "rownum"],
 }
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
+NEWLY_LISTED = ("S28", 250)  # a stock whose first price is on this day
 SPLIT = ("S01", DATES[350], 2.0)  # S01 splits 2-for-1
 RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 
@@ -65,13 +66,14 @@ def synthetic_tables(fund_drift=0.0004):
         funds.append(price_frame(ticker, 100 * np.cumprod(1 + r)))
     funds = pd.concat(funds)
 
-    stocks, daily, fundamentals, tickers = [], [], [], []
+    stocks, daily, fundamentals, tickers, closes_of = [], [], [], [], {}
     quarter_ends = pd.date_range("2019-09-30", DATES[-1], freq="QE")
     for k in range(40):
         ticker = f"S{k:02d}"
         closes = 20 * np.cumprod(1 + rng.normal(0.0002 * (k % 5), 0.02, len(DATES)))
         dates = DATES[:300] if ticker == "S39" else DATES  # S39 delists on day 300
         closes = closes[: len(dates)]
+        closes_of[ticker] = closes
         stocks.append(price_frame(ticker, closes, dates))
         daily.append(pd.DataFrame({"ticker": ticker, "date": dates, "marketcap": closes * 50.0}))
         for q in quarter_ends:
@@ -95,11 +97,15 @@ def synthetic_tables(fund_drift=0.0004):
         tickers.append({"table": "stocks", "ticker": ticker, "name": f"Stock {k}",
                         "exchange": "NYSE", "category": "Domestic Common Stock",
                         "sector": SECTORS[k % 4], "industry": "Things",
-                        "isdelisted": "Y" if ticker == "S39" else "N"})
+                        "isdelisted": "Y" if ticker == "S39" else "N",
+                        # Long listed, except S28, which listed on day 250.
+                        "firstpricedate": DATES[NEWLY_LISTED[1]] if ticker == NEWLY_LISTED[0]
+                        else pd.Timestamp("2015-01-02")})
     for ticker in funds["ticker"].unique():
         tickers.append({"table": "funds", "ticker": ticker, "name": f"Fund {ticker}",
                         "exchange": "NYSEARCA", "category": "ETF", "sector": None,
-                        "industry": None, "isdelisted": "N"})
+                        "industry": None, "isdelisted": "N",
+                        "firstpricedate": pd.Timestamp("2015-01-02")})
     actions = pd.DataFrame([
         {"date": SPLIT[1], "action": "split", "ticker": SPLIT[0], "contraticker": None,
          "value": SPLIT[2]},
@@ -113,27 +119,33 @@ def synthetic_tables(fund_drift=0.0004):
         "fundamentals": pd.DataFrame(fundamentals),
         "tickers": pd.DataFrame(tickers),
         "actions": actions,
-        "insiders": insider_filings(),
+        "insiders": insider_filings(closes_of),
     }
 
 
-def insider_filings():
-    """Form 4 filings with known answers. Open-market trades in ordinary shares:
-    S00 has three officers buying every 40 days, S04 a director and a large
-    shareholder every 60, S08 one officer every 60, S12 two sellers every 40, and
-    S16 one purchase with an absurd reported value. S20 has only things that
-    don't count: an option purchase, a share grant and a restated filing."""
+def insider_filings(closes_of):
+    """Form 4 filings with known answers. Open-market purchases of ordinary shares
+    at the day's price: S00 has three officers buying every 40 days, S04 a director
+    and a large shareholder every 60, S08 one officer every 60. S12 has two sellers
+    every 40 days. S36 has one purchase with an absurd share count.
+
+    Purchases that don't count as decisions to buy in the market: S16's, at
+    $100,000 a share; S28's, months after it listed; S32's, five officers on the
+    same day at the same price (an offering). And S20 has no trades at all: an
+    option purchase, a share grant and a restated filing."""
     rows = []
 
     def file(ticker, day, owner, code="P", ad="NA", officer="Y", director="N", ten="N",
-             form="4", shares=1000, value=20_000):
+             form="4", shares=1000, price=None):
+        traded = day - 2
+        price = closes_of[ticker][traded] if price is None else price
         rows.append({
             "ticker": ticker, "date": DATES[day], "formtype": form, "ownername": owner,
             "isdirector": director, "isofficer": officer, "istenpercentowner": ten,
-            "transactiondate": DATES[day - 2], "securityadcode": ad, "transactioncode": code,
+            "transactiondate": DATES[traded], "securityadcode": ad, "transactioncode": code,
             # Sales are reported with negative share counts, as in the vendor's data.
             "transactionshares": -shares if code == "S" else shares,
-            "transactionpricepershare": value / shares, "transactionvalue": value,
+            "transactionpricepershare": price, "transactionvalue": round(shares * price),
             "rownum": len(rows) + 1,
         })
 
@@ -141,12 +153,17 @@ def insider_filings():
         for owner in ("Able Ann", "Baker Bob", "Cole Cy"):
             file("S00", day, owner)
         for owner in ("Sellers Sam", "Sellers Sue"):
-            file("S12", day, owner, code="S", ad="ND", value=50_000)
+            file("S12", day, owner, code="S", ad="ND", shares=2500)
     for day in range(INSIDERS_FROM, len(DATES), 60):
         file("S04", day, "Dunn Dee", officer="N", director="Y")
-        file("S04", day, "Big Fund LP", officer="N", ten="Y", value=400_000)
+        file("S04", day, "Big Fund LP", officer="N", ten="Y", shares=20_000)
         file("S08", day, "Eve Early")
-    file("S16", 300, "Typo Tom", shares=99_000, value=9_900_000_000)
+    file("S36", 300, "Typo Tom", shares=50_000_000)  # a share count nobody could buy
+    file("S16", 300, "Price Pat", price=100_000.0)  # nowhere near the market price
+    for owner in ("New Nat", "New Ned"):
+        file(NEWLY_LISTED[0], 300, owner)  # weeks after listing
+    for k in range(5):
+        file("S32", 300, f"Deal Dan {k}", price=10.0, shares=500)  # one price for all
     file("S20", 300, "Opt Olga", ad="DA")  # an option, not shares
     file("S20", 300, "Grant Gus", code="A")  # a grant, not a purchase
     file("S20", 300, "Able Ann", form="RESTATED - 4")  # repeats a filing

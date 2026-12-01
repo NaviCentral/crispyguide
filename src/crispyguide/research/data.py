@@ -33,6 +33,11 @@ FUNDAMENTALS_MAX_AGE_DAYS = 400  # ignore the latest filing when it is older tha
 ADV_WINDOW = 63  # trading days in the average dollar volume
 INSIDER_WINDOW_DAYS = 182  # calendar days of filings counted as "the past 6 months"
 INSIDER_RECENT_DAYS = 91  # and as "the past 3 months"
+# What makes an insider purchase a decision to buy in the market, rather than an
+# allocation (see insider_activity):
+INSIDER_DEAL_BUYERS = 4  # this many insiders, same day and price: an offering
+INSIDER_PRICE_BAND = (0.8, 1.25)  # of that day's close; outside it, not a market trade
+INSIDER_SEASONING_DAYS = 365  # after listing, while IPO allocations are still being filed
 
 
 def as_dates(values) -> pd.DatetimeIndex:
@@ -328,13 +333,19 @@ class Dataset:
         insiders who bought in the past 91 and 182 days), officer_buyers_3m and _6m
         (officers and directors among them, leaving out large shareholders who are
         neither), sellers_3m and _6m, and buy_value_3m, buy_value_6m and
-        sell_value_6m in dollars as reported. A ticker with no row had none.
+        sell_value_6m in dollars. A ticker with no row had none.
 
-        Counts are the dependable part: reported values include typing errors (a
-        purchase "worth" $9.9 billion at $100,000 a share), so cap anything built
-        from them. Option exercises, grants, gifts and tax withholding are not
-        open-market trades and are left out, as are restated filings, which repeat
-        ones already counted.
+        A purchase counts only if it looks like a decision to buy in the market:
+        not one of INSIDER_DEAL_BUYERS or more insiders buying the same day at the
+        same price (an offering, where insiders are allocated shares), within
+        INSIDER_PRICE_BAND of that day's close when there is one, and more than
+        INSIDER_SEASONING_DAYS after the stock listed. Without these, the "biggest
+        clusters" are IPOs and bank conversions. Purchases are valued at the
+        day's close, because reported prices include typing errors ($100,000 a
+        share); share counts have them too, so cap anything built on values.
+        Option exercises, grants, gifts and tax withholding are not open-market
+        trades and are left out, as are restated filings, which repeat ones
+        already counted.
         """
         columns = ["date", "ticker", "buyers_3m", "buyers_6m", "officer_buyers_3m",
                    "officer_buyers_6m", "sellers_3m", "sellers_6m", "buy_value_3m",
@@ -347,14 +358,37 @@ class Dataset:
         frame = self.query(
             f"""
             WITH rd AS (SELECT CAST(unnest($dates) AS DATE) AS asof),
+            listed AS (
+                SELECT ticker, min(firstpricedate) AS first FROM tickers
+                WHERE "table" = 'stocks' GROUP BY 1
+            ),
+            buys AS (
+                SELECT i.ticker, i.date AS filed, i.ownername, i.transactiondate AS traded,
+                       (i.isofficer = 'Y' OR i.isdirector = 'Y') AS inside,
+                       i.transactionpricepershare AS price, s.closeunadj AS close,
+                       abs(i.transactionshares) * coalesce(s.closeunadj,
+                                                           i.transactionpricepershare) AS value,
+                       count(DISTINCT i.ownername) OVER (
+                           PARTITION BY i.ticker, i.transactiondate,
+                                        i.transactionpricepershare) AS same_deal,
+                       listed.first AS first
+                FROM insiders i
+                LEFT JOIN stocks s ON s.ticker = i.ticker AND s.date = i.transactiondate
+                LEFT JOIN listed ON listed.ticker = i.ticker
+                WHERE i.formtype = '4' AND i.transactioncode = 'P' AND i.securityadcode = 'NA'
+            ),
             tx AS (
-                SELECT ticker, date AS filed, ownername, transactioncode AS code,
-                       abs(transactionvalue) AS value,
-                       (isofficer = 'Y' OR isdirector = 'Y') AS inside
+                SELECT ticker, filed, ownername, 'P' AS code, value, inside FROM buys
+                WHERE same_deal < {INSIDER_DEAL_BUYERS}
+                  AND (close IS NULL OR price IS NULL OR price BETWEEN
+                       {INSIDER_PRICE_BAND[0]} * close AND {INSIDER_PRICE_BAND[1]} * close)
+                  AND (first IS NULL
+                       OR traded > first + INTERVAL {INSIDER_SEASONING_DAYS} DAY)
+                UNION ALL
+                SELECT ticker, date, ownername, 'S', abs(transactionvalue),
+                       (isofficer = 'Y' OR isdirector = 'Y')
                 FROM insiders
-                WHERE formtype = '4'
-                  AND ((transactioncode = 'P' AND securityadcode = 'NA')
-                    OR (transactioncode = 'S' AND securityadcode = 'ND'))
+                WHERE formtype = '4' AND transactioncode = 'S' AND securityadcode = 'ND'
             )
             SELECT day AS date, ticker,
                    count(DISTINCT ownername) FILTER (code = 'P' AND recent) AS buyers_3m,
