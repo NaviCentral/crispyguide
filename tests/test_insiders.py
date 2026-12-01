@@ -119,13 +119,15 @@ def test_a_model_keeps_predicting_from_the_features_it_was_trained_on(tmp_path):
     fitted = models.Ridge().fit(features.matrix(frame, names=older), y)
     assert set(fitted.coef) == set(older)
     # Given every feature that exists now, it uses only its own.
-    np.testing.assert_allclose(fitted.predict(features.matrix(frame)),
+    everything = list(features.FEATURES)
+    np.testing.assert_allclose(fitted.predict(features.matrix(frame, names=everything)),
                                fitted.predict(features.matrix(frame, names=older)))
     pytest.importorskip("xgboost")
     trees = models.Trees().fit(features.matrix(frame, sector=True, names=older), y)
     assert set(trees.booster.feature_names) == {*older, "sector"}
-    np.testing.assert_allclose(trees.predict(features.matrix(frame, sector=True)),
-                               trees.predict(features.matrix(frame, sector=True, names=older)))
+    np.testing.assert_allclose(
+        trees.predict(features.matrix(frame, sector=True, names=everything)),
+        trees.predict(features.matrix(frame, sector=True, names=older)))
 
 
 def test_training_reports_what_the_insider_features_add(tmp_path):
@@ -134,6 +136,9 @@ def test_training_reports_what_the_insider_features_add(tmp_path):
                          log=lambda m: None)
     added = report["ablations"]["insider"]
     assert added["model"] == "ridge" and added["months"] >= 2
+    # On trial: tested every run, but the models that rank stocks don't use them.
+    assert added["used"] is False and not set(added["features"]) & set(report["features"])
+    assert set(report["features"]) == set(features.production())
     assert set(added["features"]) == set(features.GROUPS["insider"])
     assert added["ic_gain"] == pytest.approx(added["ic_with"] - added["ic_without"])
     # Asked not to, it skips the extra training.

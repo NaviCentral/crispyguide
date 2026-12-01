@@ -508,8 +508,9 @@ def _print_ml_report(report: dict) -> None:
               "fifth's return less the worst fifth's, and less the average stock's, a year.")
     for group, a in report.get("ablations", {}).items():
         t = "" if a["gain_t"] is None else f", t {a['gain_t']:.1f}"
-        print(f"\nWhat the {group} signals add to {a['model']} ({a['months']} months from "
-              f"{a['from']}): mean IC {a['ic_with']:.3f} with them, {a['ic_without']:.3f} "
+        verb = "add" if a.get("used", True) else "would add (on trial: the models don't use them)"
+        print(f"\nWhat the {group} signals {verb} to {a['model']}, {a['months']} months from "
+              f"{a['from']}: mean IC {a['ic_with']:.3f} with them, {a['ic_without']:.3f} "
               f"without (gain {a['ic_gain']:+.4f}{t}); best-worst fifth "
               f"{a['spread_with']:.1%} against {a['spread_without']:.1%} a year.")
     for name, m in report["models"].items():

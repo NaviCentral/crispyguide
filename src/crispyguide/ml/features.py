@@ -54,9 +54,21 @@ FEATURES = {
     "ins_sellers_6m": "Different insiders who sold in the past 6 months",
     "ins_buy_value_6m": "Insider purchases over 6 months / market capitalisation, capped",
 }
-# Features that came from one source, so a model can be trained without them to
-# see what they add (train.py's ablations).
+# Features that came from one source, so a model can be trained with and without
+# them to see what they add (train.py's ablations).
 GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))}
+# Groups still on trial: built and tested in every training run, but not given to
+# the models that rank stocks until they have shown they help. The insider signals
+# are here because, over 219 months, they left XGBoost's ranking skill no better
+# (mean IC 0.029 with them, 0.032 without): its universe is larger, liquid
+# companies, where insider buying has carried no signal.
+CANDIDATES = ("insider",)
+
+
+def production() -> list[str]:
+    """The features the models are trained on: every one not in a candidate group."""
+    on_trial = {name for group in CANDIDATES for name in GROUPS[group]}
+    return [name for name in FEATURES if name not in on_trial]
 INSIDER_VALUE_CAP = 0.05  # reported values include typing errors worth billions
 INFO = ("name", "sector", "price", "marketcap")  # carried alongside, not learned from
 
@@ -167,9 +179,10 @@ def matrix(frame: pd.DataFrame, sector: bool = False, names=None) -> pd.DataFram
     """Model inputs: each feature as its percentile rank among that date's stocks,
     centred on zero, so a model learns from relative standing rather than levels
     that drift over time. Missing stays missing. With `sector`, also the sector
-    as a category. `names` picks the features (default all): a model trained
-    before a feature existed is still given just the ones it knows."""
-    x = frame.groupby("date")[list(names or FEATURES)].rank(pct=True) - 0.5
+    as a category. `names` picks the features (default: the ones the models
+    use, production()): a model trained before a feature existed is still given
+    just the ones it knows."""
+    x = frame.groupby("date")[list(names or production())].rank(pct=True) - 0.5
     if sector:
         x["sector"] = pd.Categorical(frame["sector"], categories=SECTORS)
     return x

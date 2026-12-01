@@ -209,25 +209,38 @@ methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 ## Insider trades
 
 Sharadar's `insiders` table (SEC Forms 3, 4 and 5, from 2008) is in the lake and
-the daily update. What counts here is **open-market trading in ordinary shares**:
-Form 4 purchases (`P`) and sales (`S`). Option exercises, grants, tax withholding
-and gifts are not trades, and restated filings repeat ones already counted. A
-filing counts from the day it was filed, typically two days after the trade.
+the daily update. What counts here is **a decision to buy or sell ordinary shares
+in the market**: Form 4 purchases (`P`) and sales (`S`), from the day the filing
+was made, typically two days after the trade. Left out:
 
-Counts of different insiders are the dependable measure. Reported dollar values
-include typing errors worth billions, so anything built on them is capped at 5%
-of the company.
+- option exercises, grants, tax withholding and gifts, which are not trades, and
+  restated filings, which repeat ones already counted;
+- purchases where four or more insiders bought the same day at the same price,
+  purchases far from that day's market price, and purchases in a stock's first
+  year: these are offerings where insiders are allocated shares. Without this
+  rule the "biggest clusters of insider buying" are IPOs and bank conversions.
 
-- **`insider-buys`** strategy: holds up to N stocks where at least `min_buyers`
-  different insiders bought in the past `window_months`, most buyers first, and
-  keeps a holding while it still qualifies. Slots with nothing eligible stay in
-  T-bills. `officers_only` leaves out large shareholders who are neither
-  officers nor directors. Sales are ignored: insiders sell for many reasons but
-  buy for one.
-- **Model inputs**: five insider signals join the models' other 21. Before the
-  filings begin they are missing, not zero. `cg ml train` also trains the main
-  model without them and reports the difference in ranking skill, month by
-  month (`What the insider signals add`).
+Counts of different insiders are the dependable measure. Filings contain typing
+errors ($100,000 a share, fifty million shares), so purchases are valued at the
+day's close and anything built on values is capped at 5% of the company.
+
+**What the data shows (2008 to 2026).** Buying by officers and directors is
+followed by better returns only in smaller companies. Among those of $50M to
+$1bn, stocks with such buying in the past three months beat their universe's
+average by 3-4% a year (t about 3); above $1bn the difference is nil or
+negative. That is real but not enough to trade on: the `insider-buys` strategy
+(up to 30 small companies with two or more officer or director buyers, 25 bps a
+side) returned 6.8% a year against 8.9% for the small-company fund IWM and
+11.3% for SPY, and no variant in its sweep beat SPY. Small companies lagged
+large ones over the period, and costs took 1.6% a year.
+
+- **`insider-buys`** strategy: as above; `min_buyers`, `window_months`,
+  `officers_only`, and `min_mcap` / `max_mcap` set what qualifies. Slots with
+  nothing eligible stay in T-bills. Sales are ignored: insiders sell for many
+  reasons but buy for one.
+- **Model inputs**: five insider signals are built for the models, but as
+  *candidates* (see Machine learning): they did not improve XGBoost's ranking
+  in its universe of larger, liquid companies, so the models don't use them.
 - **Your stocks**: the Portfolio tab shows insider buyers and sellers over six
   months for each holding and watchlist stock.
 
@@ -316,8 +329,7 @@ trained to predict each stock's return over the next month. It uses stock-factor
 default universe and the same keep-rank rule, and works everywhere the other
 strategies do: Screener, Backtest, trade lists and Ask.
 
-- **Inputs:** 26 signals per stock and month (five from insider filings, see
-  Insider trades), the other 21 from data public at that close:
+- **Inputs:** 21 factors per stock and month, from data public at that close:
   momentum (12-1, 6-1), last month's return, distance from the 52-week high,
   volatility, beta, largest daily move, size, dollar volume, turnover, five value
   ratios, four quality ratios, and revenue and asset growth. The models see each
@@ -333,6 +345,13 @@ strategies do: Screener, Backtest, trade lists and Ask.
   years of history were available. A final model trained on every complete month
   scores later dates, such as the screener's latest close. Tests check that
   rewriting the future changes no earlier prediction.
+
+**Candidate signals.** A new group of inputs starts on trial
+(`features.CANDIDATES`). Every training run builds it, trains the main model
+once more with it added, and reports the month-by-month difference in ranking
+skill (`What the ... signals would add`), but the models that rank stocks don't
+use it until it has shown it helps. The insider signals are on trial: over 219
+months XGBoost's mean IC was 0.029 with them and 0.032 without.
 
 Train on friday's GPU and install the models on haruhi, from PowerShell on the
 dev machine, about once a month once a new month's returns are in:

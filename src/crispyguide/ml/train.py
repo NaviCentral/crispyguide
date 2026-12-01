@@ -27,7 +27,7 @@ import pandas as pd
 from ..research.data import Dataset, rebalance_dates
 from ..research.runs import code_version
 from . import features
-from .features import FEATURES, INFO, WARMUP, Universe
+from .features import INFO, WARMUP, Universe
 from .models import MODELS, make, replace_folder, uses_sector
 
 MIN_TRAIN_MONTHS = 24
@@ -121,9 +121,9 @@ def evaluate(frame: pd.DataFrame, score: pd.Series) -> tuple[pd.DataFrame, dict]
 def ablation(frame: pd.DataFrame, monthly: pd.DataFrame, without: pd.DataFrame,
              group: str, model: str) -> dict | None:
     """What a group of features adds: the same model's month-by-month ranking skill
-    with and without them, compared over the months those features exist. The
-    t-statistic is of the monthly differences, so it allows for both versions
-    having good and bad months together."""
+    with (`monthly`) and without them, compared over the months those features
+    exist. The t-statistic is of the monthly differences, so it allows for both
+    versions having good and bad months together."""
     columns = list(features.GROUPS[group])
     exists = frame.loc[frame[columns].notna().any(axis=1), "date"]
     if exists.empty:
@@ -135,7 +135,7 @@ def ablation(frame: pd.DataFrame, monthly: pd.DataFrame, without: pd.DataFrame,
     gain = both["ic"] - both["ic_without"]
     return {
         "model": model, "features": columns, "from": str(both["date"].iloc[0].date()),
-        "months": len(both),
+        "months": len(both), "used": group not in features.CANDIDATES,
         "ic_with": float(both["ic"].mean()), "ic_without": float(both["ic_without"].mean()),
         "ic_gain": float(gain.mean()),
         "gain_t": float(gain.mean() / gain.std() * math.sqrt(len(gain))) if gain.std() > 0
@@ -157,8 +157,9 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
           min_train_months: int = MIN_TRAIN_MONTHS, model_names=tuple(MODELS),
           universe: Universe = Universe(), log=print, ablate=tuple(features.GROUPS)) -> dict:
     """Train every model walk-forward, then a final model on everything; save and
-    report. For each feature group in `ablate`, the first model is also trained
-    without it, to show what the group adds."""
+    report. The models use features.production(). For each feature group in
+    `ablate`, the first model is trained once more the other way (without a group
+    it uses, or with a candidate it doesn't) to show what the group adds."""
     calendar = data.calendar
     signals = [d for d in rebalance_dates(calendar, "monthly") if calendar.get_loc(d) >= WARMUP]
     log(f"building features for {len(signals)} month ends")
@@ -176,7 +177,7 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "host": socket.gethostname(), "device": device, "code_version": code_version(),
         "data_version": data.version, "data_through": str(calendar[-1].date()),
-        "universe": universe.as_dict(), "features": list(FEATURES),
+        "universe": universe.as_dict(), "features": features.production(),
         "min_train_months": min_train_months, "months": len(signals),
         "months_with_returns": complete,
     }
@@ -184,14 +185,16 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
     predicted_dates = None
     for name in model_names:
         log(f"training {name} walk-forward on {device}")
-        wf = walk_forward(frame, known_on, name, device, min_train_months)
+        used = features.production()
+        wf = walk_forward(frame, known_on, name, device, min_train_months, names=used)
         scored = frame.merge(wf.predictions, on=["date", "ticker"], how="left")
         monthly, summary = evaluate(scored, scored["prediction"])
         predicted_dates = set(wf.predictions["date"])
 
         rows = frame["forward_return"].notna()
-        final = make(name, device).fit(features.matrix(frame, uses_sector(name))[rows],
-                                       features.target(frame)[rows])
+        final = make(name, device).fit(
+            features.matrix(frame, uses_sector(name), names=used)[rows],
+            features.target(frame)[rows])
         meta = {
             **common, "model": name, "title": MODELS[name].title,
             "first_prediction": wf.predictions["date"].min(),
@@ -215,13 +218,16 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
         log(f"{name}: mean IC {summary.get('mean_ic', float('nan')):.3f} over "
             f"{summary['months']} months")
         for group in ablate if name == model_names[0] else ():
-            log(f"training {name} without the {group} features, to compare")
-            rest = [f for f in FEATURES if f not in features.GROUPS[group]]
-            less = walk_forward(frame, known_on, name, device, min_train_months, names=rest)
-            less_scored = frame.merge(less.predictions, on=["date", "ticker"], how="left")
-            compared = ablation(frame, monthly, evaluate(less_scored,
-                                                         less_scored["prediction"])[0],
-                                group, name)
+            members = features.GROUPS[group]
+            candidate = group in features.CANDIDATES
+            log(f"training {name} {'with' if candidate else 'without'} the {group} "
+                "features, to compare")
+            other = [*used, *members] if candidate else [f for f in used if f not in members]
+            again = walk_forward(frame, known_on, name, device, min_train_months, names=other)
+            again_scored = frame.merge(again.predictions, on=["date", "ticker"], how="left")
+            again_monthly = evaluate(again_scored, again_scored["prediction"])[0]
+            compared = (ablation(frame, again_monthly, monthly, group, name) if candidate
+                        else ablation(frame, monthly, again_monthly, group, name))
             if compared:
                 report["ablations"][group] = compared
                 log(f"{group}: mean IC {compared['ic_with']:.3f} with, "
