@@ -191,6 +191,27 @@ def test_fetching_keeps_each_report_once_and_resumes(tmp_path):
     assert len(sec.calls) - before == 10 and len(corpus.index(root)) == 30
 
 
+def test_an_earlier_start_date_asks_again_about_companies_already_done(tmp_path):
+    data, universe, sec = lake_and_sec(tmp_path)  # each company filed in 2021, 2022, 2023
+    root = tmp_path / "filings"
+    client = edgar.Edgar(CONTACT, session=sec, sleep=lambda s: None)
+    corpus.fetch(root, universe, client, since="2022-01-01")
+    assert len(corpus.index(root)) == 20
+    # Reaching further back: every company is listed again, and only the older
+    # reports are downloaded.
+    before = len(sec.calls)
+    done = corpus.fetch(root, universe, client, since="2021-01-01")
+    assert done["reports"] == 30 and len(sec.calls) - before == 10 + 10
+    # Then both that start date and any later one are covered.
+    before = len(sec.calls)
+    corpus.fetch(root, universe, client, since="2021-01-01")
+    corpus.fetch(root, universe, client, since="2022-06-01")
+    assert len(sec.calls) == before
+    # A record from before start dates were kept counts as the pilot's, 2009.
+    assert corpus._listing("2026-12-01T22:28:19+00:00")[1] == corpus.REPORTS_SINCE
+    assert corpus._listing(None)[0] is None
+
+
 def test_fetching_stops_when_the_sec_keeps_refusing(tmp_path):
     data, universe, sec = lake_and_sec(tmp_path)
     root = tmp_path / "filings"

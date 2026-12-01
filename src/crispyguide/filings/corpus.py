@@ -34,6 +34,9 @@ from .edgar import ANNUAL, Edgar, EdgarError
 
 PILOT_SINCE = "2010-01-01"  # companies in the S&P 500 at any time from here on
 REPORTS_SINCE = "2009-01-01"  # their annual reports from here: 2010's needs 2009's to compare
+# The full corpus starts earlier. Annual reports have had a risk-factors section
+# since those for 2005, filed in 2006, so the first year-on-year comparison is 2007.
+FULL_SINCE = "2006-01-01"
 FULL_MIN_MCAP = 300.0  # USD millions: the floor of the universe the models rank
 RELIST_DAYS = 5  # a company fetched in full this recently isn't asked about again
 MAX_FAILURES_IN_A_ROW = 10  # then the SEC is refusing us or down: stop, don't hammer it
@@ -67,7 +70,7 @@ def pilot_universe(data: Dataset, since: str = PILOT_SINCE) -> pd.DataFrame:
     return found.drop_duplicates("cik")
 
 
-def full_universe(data: Dataset, since: str = REPORTS_SINCE,
+def full_universe(data: Dataset, since: str = FULL_SINCE,
                   min_mcap: float = FULL_MIN_MCAP) -> pd.DataFrame:
     """Every company the models could have ranked: ordinary US shares worth at least
     `min_mcap` (USD millions) on some day since `since`, delisted ones included, with
@@ -108,8 +111,9 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
     """Download every annual report since `since` for the companies in `universe`
     that isn't on disk yet. `limit` stops after that many companies (to try it out).
 
-    A company whose reports were all fetched in the past `relist_days` isn't asked
-    about again, so a run that was interrupted picks up where it stopped. If the
+    A company whose reports were all fetched in the past `relist_days`, from a
+    start date at least as early as this one, isn't asked about again, so a run
+    that was interrupted picks up where it stopped. If the
     SEC fails `max_failures` requests running, the run stops instead of
     asking thousands more times: what it has is kept."""
     root.mkdir(parents=True, exist_ok=True)
@@ -140,8 +144,9 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                              f"{what[:200]}. What was fetched is kept; run it again later.")
 
     for n, company in enumerate(todo.itertuples(), start=1):
-        seen = listed.get(str(company.cik))
-        fresh = seen is not None and (started - pd.Timestamp(seen)).days < relist_days
+        when, covered = _listing(listed.get(str(company.cik)))
+        fresh = (when is not None and (started - when).days < relist_days
+                 and covered <= since)
         if not fresh:
             try:
                 filings = edgar.filings(company.cik, ANNUAL, since)
@@ -174,14 +179,25 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                      "document": f.document, "bytes": path.stat().st_size})
             if complete:
                 in_a_row = 0
-                listed[str(company.cik)] = pd.Timestamp.now(tz="UTC").isoformat(
-                    timespec="seconds")
+                listed[str(company.cik)] = {
+                    "at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
+                    "since": since}
         if n % 25 == 0 or n == len(todo):
             save()
             if progress:
                 progress(n, len(todo), len(state["rows"]), state["size"])
     return {"companies": len(todo), "reports": len(state["rows"]), "new_bytes": state["size"],
             "failed": failed}
+
+
+def _listing(entry) -> tuple[pd.Timestamp | None, str]:
+    """When a company's reports were last fetched in full, and from what start date.
+    Runs before the start date was recorded all began at REPORTS_SINCE."""
+    if entry is None:
+        return None, ""
+    if isinstance(entry, str):
+        return pd.Timestamp(entry), REPORTS_SINCE
+    return pd.Timestamp(entry["at"]), entry.get("since", REPORTS_SINCE)
 
 
 def _parts_path(root: Path, cik: int, accession: str) -> Path:

@@ -551,25 +551,29 @@ def cmd_filings(settings, args) -> int:
     data = Dataset(settings.lake)
     if args.action == "fetch":
         if args.universe == "pilot":
+            since = args.since or corpus.REPORTS_SINCE
             universe = corpus.pilot_universe(data)
             which = f"in the S&P 500 at some time since {corpus.PILOT_SINCE[:4]}"
         else:
-            universe = corpus.full_universe(data)
+            since = args.since or corpus.FULL_SINCE
+            universe = corpus.full_universe(data, since)
             which = (f"worth ${corpus.FULL_MIN_MCAP:,.0f}M or more at some time since "
-                     f"{corpus.REPORTS_SINCE[:4]}")
+                     f"{since[:4]}")
+        since = datetime.strptime(since, "%Y-%m-%d").date().isoformat()  # or a ValueError
         try:
             client = edgar.Edgar(settings.sec_contact or "")
         except edgar.EdgarError as exc:
             raise ValueError(str(exc)) from None
         print(f"{len(universe):,} companies {which}; annual reports since "
-              f"{corpus.REPORTS_SINCE[:4]}; into {root}", flush=True)
+              f"{since}; into {root}", flush=True)
 
         def progress(n, total, reports, size):
             print(f"  {n:,} of {total:,} companies, {reports:,} reports held, "
                   f"{size / 1e9:.2f} GB new", flush=True)
 
         try:
-            done = corpus.fetch(root, universe, client, limit=args.limit, progress=progress)
+            done = corpus.fetch(root, universe, client, since, limit=args.limit,
+                                progress=progress)
         except edgar.EdgarError as exc:
             raise ValueError(str(exc)) from None
         print(f"{done['reports']:,} reports held after {client.requests:,} requests; "
@@ -865,6 +869,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="full: every company the models could rank (about 7,000). pilot: "
                         "S&P 500 members since 2010 (about 800)")
     a.add_argument("--limit", type=int, metavar="N", help="only the first N companies")
+    a.add_argument("--since", metavar="YYYY-MM-DD",
+                   help="annual reports filed from this day (default: 2006 for the full "
+                        "universe, the first year with risk factors; 2009 for the pilot)")
     a = actions.add_parser("measure", help="compare each report with the year before")
     a.add_argument("--workers", type=int)
     a = actions.add_parser("embed", help="on the GPU worker: what is new in each report's "
