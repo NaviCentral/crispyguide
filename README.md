@@ -126,8 +126,27 @@ ssh -t friday "wsl -d Ubuntu-24.04 -u root -e bash /home/stebe/crispyguide/deplo
   saves the credentials in `/etc/crispyguide-nas.cred` (root only), and adds the
   share to `/etc/fstab`, so it is mounted whenever WSL starts.
 
-Run either again to change the password, or with `--remove` to undo it. `cg
-status`, the scheduler's log and the Data health tab each say whether that
+**haruhi's background services need one more step.** macOS privacy protection
+stops a background program reading a network volume unless it has Full Disk
+Access, and it can't ask in the background, so the services report the share
+as "mounted, but this process can't read it (Operation not permitted)". Logins
+over SSH, and jobs started from them, are not affected. The program macOS holds
+responsible is Homebrew's Python *launcher*, not `Python.app`:
+
+```
+.venv/bin/python -c "import os, sys; print(os.path.realpath(sys.executable))"
+```
+
+On haruhi, open System Settings > Privacy & Security > Full Disk Access. The +
+dialog won't let that file be chosen, so open its folder in Finder (Go > Go to
+Folder) and drag the file `python3.13` onto the list, switch it on, then restart
+the services (a deploy does). The grant is tied to that exact build, so it must
+be redone after Homebrew upgrades Python. If a different program is ever the one
+refused, `deploy/macos/privacy-check.sh` reads macOS's privacy log as an admin
+and shows which.
+
+Run either setup again to change the password, or with `--remove` to undo it.
+`cg status`, the scheduler's log and the Data health tab each say whether that
 process can use the share. Code asks for it with `settings.nas()`, which is
 `None` unless the share is really mounted, so nothing is ever written into an
 empty folder by mistake. `CG_NAS_DIR` moves the mount point.
