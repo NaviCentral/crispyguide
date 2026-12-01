@@ -1,5 +1,7 @@
 # crispyguide
 
+[![CI](https://github.com/NaviCentral/crispyguide/actions/workflows/ci.yml/badge.svg)](https://github.com/NaviCentral/crispyguide/actions/workflows/ci.yml)
+
 A personal quantitative analysis system for US equities and ETFs, for investing
 and medium-term trading. It is analysis only: trades are placed by hand.
 
