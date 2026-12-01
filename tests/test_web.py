@@ -47,7 +47,8 @@ def test_app_renders_every_tab(start):
     at = run()
     assert not at.exception
     assert [t.label for t in at.tabs] == [
-        "Portfolio", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
+        "Portfolio", "Ask", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
+    assert any("ANTHROPIC_API_KEY" in i.value for i in at.info)  # Ask, before a key is set
     assert any("as of the close on" in s.value for s in at.subheader)  # Screener
     assert any("No backtests yet" in i.value for i in at.info)  # Backtest
     assert any("No accounts yet" in i.value for i in at.info)  # Portfolio
@@ -135,6 +136,25 @@ def test_broker_sync_from_the_portfolio_tab(start, monkeypatch):
     assert any("Synced." in s.value for s in at.success)
     assert by_label(at.selectbox, "Account").value == "Webull margin 1234"
     assert any("CSV imports are turned off" in c.value for c in at.caption)
+
+
+def test_ask_tab_answers_and_shows_its_working(start, monkeypatch):
+    from test_ask import SQL_CALL, FakeStream, fake_client, idle, message, usage
+
+    from crispyguide.ask import session
+
+    run, _ = start
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(session, "client_from_env", lambda: fake_client([FakeStream([
+        SQL_CALL, idle("i1", "requires_action"), message("m1", "There are **11,900** rows."),
+        usage("s1", 4), idle("i2", "end_turn"),
+    ])]))
+    at = run()
+    at.chat_input[0].set_value("How many rows are in stocks?").run()
+    assert not at.exception
+    assert any("11,900" in m.value for m in at.markdown)
+    assert any(e.label.startswith("Running SQL: 1 rows") for e in at.expander)
+    assert any("$0.04" in c.value for c in at.caption)
 
 
 def test_password_gate(start):

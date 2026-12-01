@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 
 from crispyguide import config, store, validate
-from crispyguide.web import portfolio_views, research_views
+from crispyguide.web import ask_views, portfolio_views, research_views
 
 st.set_page_config(page_title="crispyguide", layout="wide")
 settings = config.load()
@@ -39,8 +39,8 @@ if any(meta["source"] == "sample" for meta in tables.values()):
 
 con = store.connect(settings.lake, sandbox=True)
 strategy = research_views.strategy_sidebar()
-portfolio_tab, screener_tab, backtest_tab, ticker_tab, sql_tab, health_tab = st.tabs(
-    ["Portfolio", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
+portfolio_tab, ask_tab, screener_tab, backtest_tab, ticker_tab, sql_tab, health_tab = st.tabs(
+    ["Portfolio", "Ask", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
 )
 
 try:
@@ -54,6 +54,12 @@ with portfolio_tab:
         st.error(data_error)
     else:
         portfolio_views.portfolio_tab(settings, data, strategy)
+
+with ask_tab:
+    if data_error:
+        st.error(data_error)
+    else:
+        ask_views.ask_tab(settings, data)
 
 for tab, view in ((screener_tab, research_views.screener_tab),
                   (backtest_tab, research_views.backtest_tab)):

@@ -207,6 +207,32 @@ Everything is kept in `data/portfolio.db` (SQLite) on haruhi. Unlike the lake
 and the backtest runs, it can't be downloaded or recomputed, so include it in
 backups. Set `CG_WEB_PASSWORD` in `.env` to put a password on the web UI.
 
+## Ask
+
+The **Ask** tab (and `cg ask "..."`) answers questions in plain English:
+"which sector ETF has the best 6-month return?", "backtest the ETF rotation on
+sector funds since 2023", "how concentrated is my account?". Claude Opus 5.5
+runs the conversation through Anthropic's Managed Agents; every tool it can
+call runs here, on the server, and only reads:
+
+| Tool | What it does |
+|---|---|
+| `describe_tables`, `run_sql` | Look up columns; run one SELECT on the sandboxed lake (row cap, 30 s limit) |
+| `list_strategies`, `screen`, `backtest`, `list_backtests` | The research code; backtests are saved like any other run |
+| `holdings`, `portfolio_risk`, `trade_list` | The portfolio code; a trade list is a calculation, never saved or traded |
+
+Each answer shows the SQL and tables behind it, the conversation's cost so far
+and a link to its trace in the Claude Console. The agent has no built-in tools
+and its container has no network access. Each conversation has a hard spending
+cap (`CG_ASK_BUDGET_USD`, default $2); every question, answer and cost is logged
+in `data/ask/history.jsonl`. Questions, and what the tools return to Claude,
+including holdings when asked about the portfolio, are sent to Anthropic, which
+keeps each session's history until it is deleted.
+
+Set `ANTHROPIC_API_KEY` in `.env`. The agent is created on first use and
+updated in place whenever its instructions or tools change in
+`src/crispyguide/ask/`; `cg ask --setup` does it on demand.
+
 ## Commands
 
 | Command | What it does |
@@ -223,6 +249,7 @@ backups. Set `CG_WEB_PASSWORD` in `.env` to put a password on the web UI.
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
 | `cg runs` | List saved backtests |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
+| `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |
 | `cg jupyter` | Start JupyterLab (needs `JUPYTER_TOKEN`) |
 

@@ -290,6 +290,44 @@ def cmd_portfolio(settings, args) -> int:
     raise ValueError(f"unknown portfolio action {args.action!r}")
 
 
+def cmd_ask(settings, args) -> int:
+    from .ask import agent, session
+    from .ask.tools import Toolbox
+    from .research.data import Dataset
+
+    try:
+        client = session.client_from_env()
+        if args.setup:
+            state = agent.ensure(client, settings.data_dir)
+            print(f"agent {state['agent_id']} version {state['agent_version']}, "
+                  f"environment {state['environment_id']}")
+            return 0
+        if not args.question:
+            raise session.AskError("ask a question, for example: cg ask \"which sector ETF has "
+                                   "the best 6-month return?\"")
+        asker = session.Asker(client, Toolbox(Dataset(settings.lake), settings.data_dir),
+                              settings.data_dir)
+
+        def progress(kind, detail):
+            if kind == "tool":
+                print(f"  [{detail}]", file=sys.stderr, flush=True)
+            elif kind == "error":
+                print(f"  ! {detail}", file=sys.stderr, flush=True)
+
+        answer = asker.ask(" ".join(args.question), args.continue_session, progress)
+    except session.AskError as exc:
+        log.error("%s", exc)
+        return 2
+    print(answer.text or "(no answer)")
+    for call in answer.calls:
+        if call.name == "run_sql":
+            print(f"\n-- {call.output.text.splitlines()[0]}\n{call.input.get('sql', '').strip()}")
+    cost = "unknown" if answer.cost_cents is None else f"${answer.cost_cents / 100:.2f}"
+    print(f"\n[{answer.stop_reason}; conversation cost so far {cost}; continue with "
+          f"--continue {answer.session_id}]")
+    return 0 if answer.stop_reason == "end_turn" else 1
+
+
 def _run_python_module(argv: list[str]) -> int:
     """Run `python -m ...`, replacing this process where the OS supports it.
 
@@ -417,6 +455,14 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     a.add_argument("--save", action="store_true", help="save the list as a plan")
     p.set_defaults(fn=cmd_portfolio)
+
+    p = sub.add_parser("ask", help="ask a question in plain English (needs ANTHROPIC_API_KEY)")
+    p.add_argument("question", nargs="*")
+    p.add_argument("--continue", dest="continue_session", metavar="SESSION_ID",
+                   help="carry on an earlier conversation")
+    p.add_argument("--setup", action="store_true",
+                   help="create or update the agent only (also happens on first use)")
+    p.set_defaults(fn=cmd_ask)
 
     p = sub.add_parser("web", help="start the web interface")
     p.add_argument("--host", default="127.0.0.1")

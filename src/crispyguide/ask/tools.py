@@ -1,0 +1,349 @@
+"""The Ask agent's tools: read-only, run on this machine.
+
+Each tool returns text for the model and, separately, the tables behind it for
+the web page to show. Results are capped in size, and SQL is limited to one
+SELECT on the sandboxed connection with a time limit.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+
+from .. import store
+from ..portfolio import db
+from ..portfolio import holdings as holdings_mod
+from ..portfolio import risk as risk_mod
+from ..portfolio import trades as trade_lists
+from ..research import backtest, runs, strategies
+from ..research.data import Dataset
+
+MAX_RESULT_CHARS = 20_000  # what one tool result may add to the conversation
+MAX_SQL_ROWS = 500
+SQL_TIMEOUT_SECONDS = 30
+
+
+@dataclass
+class ToolOutput:
+    text: str  # what the model reads
+    tables: list[tuple[str, pd.DataFrame]] = field(default_factory=list)  # what the page shows
+    is_error: bool = False
+
+
+def _csv(frame: pd.DataFrame, limit: int = MAX_RESULT_CHARS) -> str:
+    text = frame.to_csv(index=False, float_format="%.6g")
+    if len(text) > limit:
+        text = text[:limit].rsplit("\n", 1)[0] + f"\n... (cut to fit; {len(frame)} rows in all)"
+    return text
+
+
+def _params_schema() -> dict:
+    return {
+        "type": "object",
+        "description": "Parameter overrides by name, e.g. {\"top_n\": 30, \"rebalance\": "
+                       "\"weekly\"}. Omit for the defaults. list_strategies gives the names, "
+                       "defaults and allowed values.",
+        "additionalProperties": True,
+    }
+
+
+STRATEGY = {"type": "string", "enum": list(strategies.STRATEGIES),
+            "description": "Strategy name."}
+ACCOUNT = {"type": "string", "description": "Portfolio account name. Omit when there is "
+                                            "only one account."}
+
+DEFINITIONS = [
+    {
+        "name": "describe_tables",
+        "description": "The tables in the data lake with their columns and row counts, or the "
+                       "columns of one table. Call this before writing SQL against a table you "
+                       "haven't used yet in this conversation.",
+        "input_schema": {"type": "object", "properties": {
+            "table": {"type": "string", "description": "One table's name; omit for all."}}},
+    },
+    {
+        "name": "run_sql",
+        "description": "Run one read-only DuckDB SELECT (WITH ... SELECT is fine) against the "
+                       "lake and return the rows as CSV. Use LIMIT and aggregate in SQL rather "
+                       f"than fetching raw rows; at most {MAX_SQL_ROWS} rows come back and "
+                       f"queries stop after {SQL_TIMEOUT_SECONDS} seconds.",
+        "input_schema": {"type": "object", "properties": {
+            "sql": {"type": "string", "description": "A single SELECT statement."},
+            "max_rows": {"type": "integer", "description": f"Rows to return, up to "
+                                                           f"{MAX_SQL_ROWS} (default 100)."},
+        }, "required": ["sql"]},
+    },
+    {
+        "name": "list_strategies",
+        "description": "The strategies available to screen, backtest and build trade lists "
+                       "with, and every parameter with its default and allowed values.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "screen",
+        "description": "Rank a strategy's universe at the latest close: the top rows with "
+                       "their factor scores, and the target portfolio for a fresh start.",
+        "input_schema": {"type": "object", "properties": {
+            "strategy": STRATEGY, "params": _params_schema(),
+            "rows": {"type": "integer", "description": "Rows of the ranking (default 25)."},
+        }, "required": ["strategy"]},
+    },
+    {
+        "name": "backtest",
+        "description": "Backtest a strategy over history and save the run (the user can open "
+                       "it in the Backtest tab). Returns statistics against SPY and, for the "
+                       "stock strategy, returns by score quintile. Takes a few seconds.",
+        "input_schema": {"type": "object", "properties": {
+            "strategy": STRATEGY, "params": _params_schema(),
+            "start": {"type": "string", "description": "First signal date, YYYY-MM-DD. "
+                                                      "Default: as early as the data allows."},
+            "end": {"type": "string", "description": "Last day simulated, YYYY-MM-DD. "
+                                                    "Default: the latest close."},
+        }, "required": ["strategy"]},
+    },
+    {
+        "name": "list_backtests",
+        "description": "Backtests saved earlier, newest first, with their parameters and "
+                       "headline statistics.",
+        "input_schema": {"type": "object", "properties": {
+            "limit": {"type": "integer", "description": "How many (default 10)."}}},
+    },
+    {
+        "name": "holdings",
+        "description": "The user's holdings in a portfolio account at the latest close: "
+                       "shares, average cost, value, weight, profit, and cash.",
+        "input_schema": {"type": "object", "properties": {"account": ACCOUNT}},
+    },
+    {
+        "name": "portfolio_risk",
+        "description": "Risk of an account's current holdings: beta to SPY, expected "
+                       "volatility, sector weights, the most correlated pairs, and where the "
+                       "stocks held rank on momentum, value and quality.",
+        "input_schema": {"type": "object", "properties": {"account": ACCOUNT}},
+    },
+    {
+        "name": "trade_list",
+        "description": "The orders, in whole shares, that would move an account to a "
+                       "strategy's targets at the latest close. A calculation only: nothing is "
+                       "traded or saved.",
+        "input_schema": {"type": "object", "properties": {
+            "strategy": STRATEGY, "params": _params_schema(), "account": ACCOUNT,
+            "cash": {"type": "number", "description": "Cash to invest as well, USD. Default: "
+                                                     "the account's cash."},
+            "min_order": {"type": "number", "description": "Skip resizing orders smaller than "
+                                                          "this, USD (default 100)."},
+        }, "required": ["strategy"]},
+    },
+]
+
+
+def _overrides(params) -> dict[str, str]:
+    """Tool input values (numbers, booleans, lists) as the text overrides strategies take."""
+    if not params:
+        return {}
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object of parameter names and values")
+    text = {}
+    for name, value in params.items():
+        if isinstance(value, bool):
+            text[name] = "true" if value else "false"
+        elif isinstance(value, (list, tuple)):
+            text[name] = ",".join(str(v) for v in value)
+        else:
+            text[name] = str(value)
+    return text
+
+
+class Toolbox:
+    def __init__(self, data: Dataset, data_dir: Path):
+        self.data = data
+        self.data_dir = data_dir
+
+    def run(self, name: str, tool_input: dict) -> ToolOutput:
+        handler = getattr(self, f"_{name}", None)
+        if handler is None or name not in {d["name"] for d in DEFINITIONS}:
+            return ToolOutput(f"No tool called {name!r}.", is_error=True)
+        try:
+            return handler(**(tool_input or {}))
+        except (ValueError, KeyError, TypeError, duckdb.Error) as exc:
+            return ToolOutput(f"{type(exc).__name__}: {exc}", is_error=True)
+
+    # ------------------------------------------------------------ data
+
+    def _describe_tables(self, table: str | None = None) -> ToolOutput:
+        manifest = store.read_manifest(self.data.lake)["tables"]
+        names = [table] if table else sorted(manifest)
+        if table and table not in manifest:
+            raise ValueError(f"no table {table!r}; tables: {', '.join(sorted(manifest))}")
+        with store.connect(self.data.lake, sandbox=True) as con:
+            lines = [f"Prices run {self.data.calendar[0].date()} to "
+                     f"{self.data.calendar[-1].date()} (the latest close)."]
+            for name in names:
+                columns = con.execute(f"DESCRIBE {store.quote(name)}").fetchall()
+                described = ", ".join(f"{c[0]} {c[1]}" for c in columns)
+                lines.append(f"{name} ({manifest[name]['rows']:,} rows): {described}")
+        return ToolOutput("\n".join(lines))
+
+    def _run_sql(self, sql: str, max_rows: int = 100) -> ToolOutput:
+        statements = duckdb.extract_statements(sql)
+        if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+            raise ValueError("only a single SELECT statement is allowed")
+        max_rows = max(1, min(int(max_rows), MAX_SQL_ROWS))
+        con = store.connect(self.data.lake, sandbox=True)
+        timer = threading.Timer(SQL_TIMEOUT_SECONDS, con.interrupt)
+        timer.start()
+        try:
+            cursor = con.execute(statements[0])
+            columns = [d[0] for d in cursor.description]
+            rows = cursor.fetchmany(max_rows + 1)
+        except duckdb.InterruptException:
+            raise ValueError(f"the query ran past {SQL_TIMEOUT_SECONDS} seconds and was "
+                             "stopped; aggregate more or add filters") from None
+        finally:
+            timer.cancel()
+            con.close()
+        frame = pd.DataFrame(rows[:max_rows], columns=columns)
+        more = len(rows) > max_rows
+        note = (f"{len(frame)} rows" + (f" (more exist; only the first {max_rows} returned)"
+                                        if more else ""))
+        return ToolOutput(f"{note}\n{_csv(frame)}", [("Query result", frame)])
+
+    # ------------------------------------------------------------ research
+
+    def _list_strategies(self) -> ToolOutput:
+        lines = []
+        for name, (cls, params_cls) in strategies.STRATEGIES.items():
+            lines.append(f"{name}: {cls.title}. {cls.description}")
+            for f in fields(params_cls):
+                default = f.default
+                shown = ",".join(map(str, default)) if isinstance(default, tuple) else default
+                choices = f.metadata.get("choices")
+                lines.append(f"  {f.name} = {shown}" + (f" (one of {list(choices)})" if choices
+                                                        else "") + f": {f.metadata['help']}")
+        return ToolOutput("\n".join(lines))
+
+    def _screen(self, strategy: str, params=None, rows: int = 25) -> ToolOutput:
+        made = strategies.make(strategy, _overrides(params))
+        date, table, weights = backtest.screen(made, self.data)
+        columns = [c for c in made.display_columns if c in table.columns]
+        shown = table.head(max(1, min(int(rows), 200)))[columns].rename_axis("ticker").reset_index()
+        target = weights.rename("target_weight").rename_axis("ticker").reset_index()
+        text = (f"{made.title} as of the close on {date.date()}: {len(table)} eligible.\n"
+                f"Ranking:\n{_csv(shown)}\nTarget portfolio for a fresh start:\n{_csv(target)}")
+        return ToolOutput(text, [("Ranking", shown), ("Target portfolio", target)])
+
+    def _backtest(self, strategy: str, params=None, start: str | None = None,
+                  end: str | None = None) -> ToolOutput:
+        made = strategies.make(strategy, _overrides(params))
+        result = backtest.run(made, self.data, start=start, end=end)
+        run_id = runs.save(result, self.data_dir, self.data.version)
+        stats = pd.DataFrame([
+            {"metric": m, "strategy": backtest.format_metric(m, r["strategy"]),
+             "SPY": backtest.format_metric(m, r["benchmark"])}
+            for m, r in result.stats.iterrows()
+        ])
+        daily = result.daily
+        text = [f"{made.title}, {daily.index[0].date()} to {daily.index[-1].date()}, "
+                f"{len(result.rebalances)} rebalances. Saved as run {run_id}.",
+                f"Parameters: {json.dumps(strategies.params_dict(made))}", _csv(stats)]
+        tables = [("Statistics", stats)]
+        if result.quantile_summary is not None:
+            quintiles = result.quantile_summary.rename_axis("quintile").reset_index()
+            ic = result.ic_summary.rename_axis("factor").reset_index()
+            text += ["Whole universe by score quintile, equal weight, before costs:",
+                     _csv(quintiles), "Information coefficients:", _csv(ic)]
+            tables += [("Quintiles", quintiles), ("Information coefficients", ic)]
+        return ToolOutput("\n".join(text), tables)
+
+    def _list_backtests(self, limit: int = 10) -> ToolOutput:
+        saved = runs.list_runs(self.data_dir)[: max(1, min(int(limit), 50))]
+        if not saved:
+            return ToolOutput("No saved backtests yet.")
+        frame = pd.DataFrame([
+            {"run": m["id"], "strategy": m["strategy"], "start": m["start"], "end": m["end"],
+             "CAGR": m["stats"]["CAGR"]["strategy"], "SPY CAGR": m["stats"]["CAGR"]["benchmark"],
+             "Sharpe": m["stats"]["Sharpe ratio"]["strategy"],
+             "max drawdown": m["stats"]["Max drawdown"]["strategy"],
+             "params": json.dumps(m["params"])}
+            for m in saved
+        ])
+        return ToolOutput(_csv(frame), [("Saved backtests", frame)])
+
+    # ------------------------------------------------------------ portfolio
+
+    def _account(self, account: str | None) -> tuple[int, str]:
+        accounts = db.accounts(self.data_dir)
+        if accounts.empty:
+            raise ValueError("there are no portfolio accounts yet")
+        if account is None:
+            if len(accounts) > 1:
+                raise ValueError("several accounts; name one of: "
+                                 + ", ".join(accounts["name"]))
+            row = accounts.iloc[0]
+            return int(row["id"]), row["name"]
+        match = accounts[accounts["name"].str.lower() == account.strip().lower()]
+        if match.empty:
+            raise ValueError(f"no account {account!r}; accounts: " + ", ".join(accounts["name"]))
+        return int(match.iloc[0]["id"]), match.iloc[0]["name"]
+
+    def _holdings(self, account: str | None = None) -> ToolOutput:
+        account_id, name = self._account(account)
+        current = holdings_mod.holdings(self.data, self.data_dir, account_id)
+        columns = ["symbol", "name", "sector", "quantity", "avg_cost", "price", "value", "weight",
+                   "unrealized", "unrealized_pct"]
+        table = current.table[columns]
+        since = current.since.date() if current.since is not None else "none"
+        cash = "unknown" if current.cash is None else f"{current.cash:,.2f}"
+        text = (f"Account {name}, valued at the close on {current.as_of.date()} (latest "
+                f"snapshot {since}, {current.trades_applied} trades since). Market value "
+                f"{current.value:,.2f} USD, cash {cash} USD, realised profit since the snapshot "
+                f"{current.realized:,.2f} USD." + (f" No price for: {', '.join(current.unpriced)}."
+                                                   if current.unpriced else "")
+                + f"\n{_csv(table) if len(table) else 'No open positions.'}")
+        return ToolOutput(text, [("Holdings", table)] if len(table) else [])
+
+    def _portfolio_risk(self, account: str | None = None) -> ToolOutput:
+        account_id, name = self._account(account)
+        current = holdings_mod.holdings(self.data, self.data_dir, account_id)
+        if current.table.empty:
+            return ToolOutput(f"Account {name} has no open positions, so there is no risk "
+                              "to measure.")
+        result = risk_mod.risk(self.data, current)
+        sectors = result.sectors.rename("weight").rename_axis("sector").reset_index()
+        tilts = result.tilts.rename("average_percentile").rename_axis("factor").reset_index()
+        text = [f"Account {name} at the close on {current.as_of.date()}: beta to SPY "
+                f"{result.beta:.2f}, expected annual volatility {result.volatility:.1%}, largest "
+                f"five positions {result.largest_five:.0%} of value (beta and volatility cover "
+                f"{result.coverage:.0%} of the portfolio).", "Sector weights:", _csv(sectors)]
+        tables = [("Sector weights", sectors)]
+        if len(result.pairs):
+            text += ["Most correlated pairs:", _csv(result.pairs)]
+            tables.append(("Correlated pairs", result.pairs))
+        if len(tilts):
+            text += [f"Factor percentiles of the stocks held (0.5 is average; covers "
+                     f"{result.factor_coverage:.0%} of stock value):", _csv(tilts)]
+            tables.append(("Factor tilts", tilts))
+        return ToolOutput("\n".join(text), tables)
+
+    def _trade_list(self, strategy: str, params=None, account: str | None = None,
+                    cash: float | None = None, min_order: float = 100.0) -> ToolOutput:
+        made = strategies.make(strategy, _overrides(params))
+        account_id, name = self._account(account)
+        current = holdings_mod.holdings(self.data, self.data_dir, account_id)
+        if cash is None:
+            cash = max(current.cash or 0.0, 0.0)
+        tl = trade_lists.trade_list(made, self.data, current, float(cash), float(min_order))
+        orders = tl.orders[["symbol", "name", "side", "quantity", "price", "value", "current",
+                            "target", "target_weight"]]
+        text = (f"{made.title} for account {name}, priced at the close on "
+                f"{tl.signal_date.date()}: capital {tl.capital:,.2f} USD, estimated cost "
+                f"{tl.estimated_cost:,.2f}, cash left {tl.cash_after:,.2f}. Not traded or saved."
+                + (f" Left alone (outside this strategy): {', '.join(tl.unmanaged['symbol'])}."
+                   if len(tl.unmanaged) else "")
+                + f"\n{_csv(orders) if len(orders) else 'No orders needed.'}")
+        return ToolOutput(text, [("Orders", orders)] if len(orders) else [])

@@ -1,0 +1,139 @@
+"""The Ask agent's definition, kept in step with Anthropic's Managed Agents.
+
+The agent (model, instructions, tools) and its environment are created once and
+their IDs kept in <data dir>/ask/agent.json. When the definition below changes,
+the next use updates the agent in place, which gives it a new version; running
+conversations keep the version they started with.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+from pathlib import Path
+
+from . import tools
+
+AGENT_NAME = "crispyguide-ask"
+ENVIRONMENT_NAME = "crispyguide-ask"
+MODEL = {"id": "claude-opus-5-5", "effort": "high"}
+# Every tool runs on our server, so the container gets no network access at all.
+ENVIRONMENT_CONFIG = {"type": "cloud", "networking": {"type": "limited"}}
+
+SYSTEM = """\
+You answer questions for one person about US stocks and ETFs, their own investing
+strategies and their own portfolio, using the tools provided. They invest on a
+horizon of weeks to months and place every trade by hand. Your tools only read:
+you cannot trade, move money, or save anything except the backtest runs the
+backtest tool records.
+
+Work from the data, not from memory. Get every figure you state from a tool
+result in this conversation; if the data can't answer the question, say so and
+say what would. Don't present prices or company facts you didn't look up.
+
+The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
+- stocks, funds: daily prices for US stocks and for ETFs and other funds: ticker,
+  date, open, high, low, close (adjusted for splits), closeadj (adjusted for
+  splits, dividends and spinoffs: use it for returns), closeunadj (as traded),
+  volume (split-adjusted shares).
+- daily: per stock and day, marketcap and ev in USD millions, and pe, pb, ps,
+  evebit, evebitda.
+- fundamentals: company financials. dimension ARQ / ARY / ART is as first reported
+  (quarterly / annual / trailing twelve months); MRQ / MRY / MRT include later
+  restatements. calendardate is the period end, date is the filing date: filter on
+  date <= the as-of day to see only what was public then. Money values are USD.
+- tickers: one row per ticker and table ("stocks" or "funds"): name, exchange,
+  category, sector, industry, isdelisted, firstpricedate, lastpricedate.
+  Delisted companies are included, so screens over history are free of
+  survivorship bias.
+- actions: corporate actions by date (dividend, split with value = new shares per
+  old share, delisted, acquisitionby, tickerchangefrom/to, ...).
+- sp500: S&P 500 changes (added, removed) and current/historical members.
+- metrics: one current snapshot per ticker (52-week high and low, moving averages,
+  beta); it has no history, so don't backtest on it.
+- events: 8-K filing events by date. descriptions: what each indicator means.
+History starts in late 2021: about five years, mostly one market regime. Say so
+when a conclusion depends on longer history.
+
+SQL: write one SELECT per call. Aggregate, filter and LIMIT in SQL instead of
+fetching raw rows. A total return over a period is the ratio of closeadj at its
+end to closeadj at its start. Window functions, QUALIFY and arg_max are available.
+
+Strategies, screens, backtests and trade lists: use the strategy tools rather
+than re-deriving rankings in SQL, so answers match the rest of the system. Call
+list_strategies before choosing parameters. Backtests trade at the next day's
+close and charge costs; mention the turnover and costs when they matter.
+
+The portfolio tools read the person's own accounts, synced from their broker.
+A trade list is a calculation: tell them to review it and save it as a plan in
+the Portfolio tab if they want it recorded.
+
+Answers: lead with the answer, then the evidence in a short table or a few
+bullets, then caveats that matter. Name the date the data runs to. Keep it brief;
+the person can see the SQL and tables behind your answer, so don't repeat them in
+full. This is analysis for someone making their own decisions: give the numbers
+and the trade-offs plainly, without boilerplate disclaimers.
+"""
+
+
+def definition() -> dict:
+    return {
+        "name": AGENT_NAME,
+        "description": "Answers questions about the crispyguide data lake, strategies and "
+                       "portfolio using read-only tools that run on the user's server.",
+        "model": MODEL,
+        "system": SYSTEM,
+        "tools": [{"type": "custom", **d} for d in tools.DEFINITIONS],
+    }
+
+
+def fingerprint(defn: dict) -> str:
+    return hashlib.sha256(json.dumps(defn, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _state_file(data_dir: Path) -> Path:
+    folder = data_dir / "ask"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / "agent.json"
+
+
+def _load(data_dir: Path) -> dict:
+    path = _state_file(data_dir)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def _save(data_dir: Path, state: dict) -> None:
+    path = _state_file(data_dir)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+_lock = threading.Lock()  # the web app may run two conversations at once
+
+
+def ensure(client, data_dir: Path) -> dict:
+    """The agent and environment to use, created or updated as needed.
+
+    Returns {"agent_id", "agent_version", "environment_id", "fingerprint"}.
+    """
+    with _lock:
+        state = _load(data_dir)
+        defn = definition()
+        current = fingerprint(defn)
+        if not state.get("environment_id"):
+            env = client.beta.environments.create(name=ENVIRONMENT_NAME, config=ENVIRONMENT_CONFIG)
+            state["environment_id"] = env.id
+            _save(data_dir, state)
+        if not state.get("agent_id"):
+            agent = client.beta.agents.create(**defn)
+            state.update(agent_id=agent.id, agent_version=agent.version, fingerprint=current)
+            _save(data_dir, state)
+        elif state.get("fingerprint") != current:
+            # This program owns the agent, so the update is unconditional (no version check).
+            agent = client.beta.agents.update(state["agent_id"], **defn)
+            state.update(agent_version=agent.version, fingerprint=current)
+            _save(data_dir, state)
+        return state
