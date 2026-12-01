@@ -101,7 +101,8 @@ def simulate(
     return daily.loc[schedule[0][0] : stop], pd.DataFrame(rows)
 
 
-def _metrics(r: pd.Series, rf: pd.Series, bench: pd.Series) -> dict[str, float]:
+def metrics(r: pd.Series, rf: pd.Series, bench: pd.Series) -> dict[str, float]:
+    """Return, risk and beta of daily returns `r`, against risk-free and benchmark returns."""
     years = (r.index[-1] - r.index[0]).days / 365.25
     equity = (1 + r).cumprod()
     excess = r - rf
@@ -120,8 +121,8 @@ def _metrics(r: pd.Series, rf: pd.Series, bench: pd.Series) -> dict[str, float]:
 def summarize(daily: pd.DataFrame, rebalances: pd.DataFrame) -> pd.DataFrame:
     r, bench, rf = daily["strategy"], daily["benchmark"], daily["risk_free"]
     years = (r.index[-1] - r.index[0]).days / 365.25
-    strategy = _metrics(r, rf, bench)
-    benchmark = _metrics(bench, rf, bench)
+    strategy = metrics(r, rf, bench)
+    benchmark = metrics(bench, rf, bench)
     monthly = (1 + daily[["strategy", "benchmark"]]).resample("ME").prod() - 1
     strategy["Months beating SPY"] = (monthly["strategy"] > monthly["benchmark"]).mean()
     # The first rebalance buys from cash; count turnover from the second on.

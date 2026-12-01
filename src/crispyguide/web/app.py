@@ -2,17 +2,34 @@
 
 from __future__ import annotations
 
+import hmac
+import os
+
 import duckdb
 import pandas as pd
 import streamlit as st
 
 from crispyguide import config, store, validate
-from crispyguide.web import research_views
+from crispyguide.web import portfolio_views, research_views
 
 st.set_page_config(page_title="crispyguide", layout="wide")
 settings = config.load()
-tables = store.read_manifest(settings.lake)["tables"]
 
+# Optional password (CG_WEB_PASSWORD in .env), because the portfolio shows
+# personal holdings. Plain HTTP: it keeps out the rest of the household, not a
+# determined attacker on the LAN.
+password = os.environ.get("CG_WEB_PASSWORD", "")
+if password and not st.session_state.get("authenticated"):
+    st.title("crispyguide")
+    entered = st.text_input("Password", type="password")
+    if entered:
+        if hmac.compare_digest(entered.encode(), password.encode()):
+            st.session_state["authenticated"] = True
+            st.rerun()
+        st.error("Wrong password.")
+    st.stop()
+
+tables = store.read_manifest(settings.lake)["tables"]
 st.title("crispyguide")
 if not tables:
     st.warning("The lake is empty. Run `cg sample` or `cg backfill` on the server.")
@@ -22,21 +39,27 @@ if any(meta["source"] == "sample" for meta in tables.values()):
 
 con = store.connect(settings.lake, sandbox=True)
 strategy = research_views.strategy_sidebar()
-screener_tab, backtest_tab, ticker_tab, sql_tab, health_tab = st.tabs(
-    ["Screener", "Backtest", "Ticker", "SQL", "Data health"]
+portfolio_tab, screener_tab, backtest_tab, ticker_tab, sql_tab, health_tab = st.tabs(
+    ["Portfolio", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
 )
 
 try:
     data = research_views.dataset(settings.lake)
-    research_error = None
+    data_error = None
 except ValueError as exc:
-    data, research_error = None, str(exc)
+    data, data_error = None, str(exc)
+
+with portfolio_tab:
+    if data_error:
+        st.error(data_error)
+    else:
+        portfolio_views.portfolio_tab(settings, data, strategy)
 
 for tab, view in ((screener_tab, research_views.screener_tab),
                   (backtest_tab, research_views.backtest_tab)):
     with tab:
-        if research_error:
-            st.error(research_error)
+        if data_error:
+            st.error(data_error)
         elif strategy is None:
             st.info("Fix the strategy parameters in the sidebar.")
         elif view is research_views.backtest_tab:

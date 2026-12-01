@@ -126,11 +126,70 @@ class Dataset:
         )
         return prices.reindex(columns=list(tickers))
 
+    def prices(self, symbols: Iterable[str], column: str = "closeadj") -> pd.DataFrame:
+        """Prices for any mix of stocks and funds: dates x symbols, on the calendar.
+
+        `close` is adjusted for splits only, `closeadj` also for dividends, and
+        `closeunadj` not at all.
+        """
+        if column not in {"close", "closeadj", "closeunadj"}:
+            raise ValueError(f"unknown price column {column!r}")
+        symbols = sorted(set(symbols))
+        if not symbols:
+            return pd.DataFrame(index=self.calendar)
+        tables = [t for t in ("stocks", "funds") if t in self.version]
+        union = " UNION ALL ".join(
+            f"SELECT ticker, date, {column} AS price FROM {t} "
+            "WHERE list_contains($symbols, ticker)"
+            for t in tables
+        )
+        long = self.query(union, {"symbols": symbols})
+        long["date"] = as_dates(long["date"])
+        long = long.drop_duplicates(["ticker", "date"])
+        wide = long.pivot(index="date", columns="ticker", values="price")
+        wide.columns.name = None
+        return wide.reindex(index=self.calendar, columns=symbols)
+
+    def corporate_actions(self) -> pd.DataFrame:
+        """Splits (value = new shares per old share) and ticker changes
+        (contraticker is the old symbol, ticker the new one)."""
+        if "actions" not in self.version:
+            return pd.DataFrame(columns=["date", "action", "ticker", "contraticker", "value"])
+
+        def load():
+            actions = self.query(
+                "SELECT date, action, ticker, contraticker, value FROM actions "
+                "WHERE action IN ('split', 'tickerchangefrom') ORDER BY date"
+            )
+            actions["date"] = as_dates(actions["date"])
+            return actions
+
+        return self._cached("corporate_actions", load)
+
+    def describe(self, symbols: Iterable[str]) -> pd.DataFrame:
+        """Name, kind (stock or fund), sector and category for each symbol found."""
+        symbols = sorted(set(symbols))
+        if not symbols:
+            return pd.DataFrame(columns=["name", "kind", "sector", "category"],
+                                index=pd.Index([], name="ticker"))
+        info = self.query(
+            """
+            SELECT ticker, name, CASE "table" WHEN 'stocks' THEN 'stock' ELSE 'fund' END AS kind,
+                   sector, category
+            FROM tickers WHERE "table" IN ('stocks', 'funds') AND list_contains($symbols, ticker)
+            """,
+            {"symbols": symbols},
+        )
+        return info.drop_duplicates("ticker").set_index("ticker")
+
     def names(self, tickers: Iterable[str], table: str) -> pd.Series:
+        tickers = sorted(set(tickers))
+        if not tickers:
+            return pd.Series(dtype=object)
         names = self.query(
             'SELECT ticker, name FROM tickers WHERE "table" = $table '
             "AND list_contains($tickers, ticker)",
-            {"table": table, "tickers": sorted(set(tickers))},
+            {"table": table, "tickers": tickers},
         )
         return names.set_index("ticker")["name"]
 

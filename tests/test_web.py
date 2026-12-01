@@ -1,28 +1,37 @@
 """Runs the web app headlessly against a synthetic lake: every tab renders,
-backtests run from the UI, saved runs can be compared, and the charts are
-valid Vega-Lite."""
+backtests run from the UI, saved runs can be compared, the portfolio pages
+work, and the charts are valid Vega-Lite."""
 
 import json
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from streamlit.testing.v1 import AppTest
 from synthetic import build_lake
 
+from crispyguide.portfolio import db
 from crispyguide.research import runs
 
 APP = Path(__file__).resolve().parents[1] / "src" / "crispyguide" / "web" / "app.py"
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def start(tmp_path, monkeypatch):
+    """Returns a function that starts the app; set up the data directory first."""
     build_lake(tmp_path / "lake")
     # Environment variables win over any .env file on the machine running the tests.
     monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SHARADAR_YEARS", "5")
-    at = AppTest.from_file(str(APP), default_timeout=120)
-    at.run()
-    return at, tmp_path
+    monkeypatch.setenv("CG_WEB_PASSWORD", "")
+
+    def run(password: str = ""):
+        monkeypatch.setenv("CG_WEB_PASSWORD", password)
+        at = AppTest.from_file(str(APP), default_timeout=120)
+        at.run()
+        return at
+
+    return run, tmp_path
 
 
 def by_label(widgets, label):
@@ -33,16 +42,20 @@ def chart_specs(at) -> list[dict]:
     return [json.loads(chart.proto.spec) for chart in at.get("vega_lite_chart")]
 
 
-def test_app_renders_every_tab(app):
-    at, _ = app
+def test_app_renders_every_tab(start):
+    run, _ = start
+    at = run()
     assert not at.exception
+    assert [t.label for t in at.tabs] == [
+        "Portfolio", "Screener", "Backtest", "Ticker", "SQL", "Data health"]
     assert any("as of the close on" in s.value for s in at.subheader)  # Screener
     assert any("No backtests yet" in i.value for i in at.info)  # Backtest
-    assert len(at.tabs) == 5
+    assert any("No accounts yet" in i.value for i in at.info)  # Portfolio
 
 
-def test_backtests_run_from_the_ui_and_can_be_compared(app):
-    at, data_dir = app
+def test_backtests_run_from_the_ui_and_can_be_compared(start):
+    run, data_dir = start
+    at = run()
 
     by_label(at.button, "Run backtest").click().run()
     assert not at.exception
@@ -66,9 +79,43 @@ def test_backtests_run_from_the_ui_and_can_be_compared(app):
     assert len(chart_specs(at)) == charts_before + 1
 
 
-def test_bad_parameters_show_an_error_instead_of_crashing(app):
-    at, _ = app
+def test_bad_parameters_show_an_error_instead_of_crashing(start):
+    run, _ = start
+    at = run()
     by_label(at.sidebar.number_input, "Keep rank").set_value(5).run()  # below top_n
     assert not at.exception
     assert any("keep_rank" in e.value for e in at.error)
     assert any("Fix the strategy parameters" in i.value for i in at.info)
+
+
+def test_portfolio_pages_build_and_save_a_plan(start):
+    run, data_dir = start
+    account = db.create_account(data_dir, "Webull")
+    calendar = build_lake(data_dir / "lake").calendar
+    db.save_snapshot(data_dir, account, calendar[-60], pd.DataFrame(
+        {"symbol": ["SPY", "S03", "S04"], "quantity": [10, 50, 40],
+         "cost_basis": [90.0, 15.0, None]}))
+    at = run()
+    assert not at.exception
+    labels = [m.label for m in at.metric]
+    assert {"Market value", "Unrealised profit", "Beta to SPY", "Volatility"} <= set(labels)
+    assert len(chart_specs(at)) >= 1  # performance against SPY
+
+    by_label(at.button, "Build trade list").click().run()
+    assert not at.exception
+    assert "Estimated cost" in [m.label for m in at.metric]
+    by_label(at.button, "Save as plan").click().run()
+    assert not at.exception
+    assert any("Saved as plan" in s.value for s in at.success)
+    assert len(db.plans(data_dir, account)) == 1
+    assert "Not in plan" in [m.label for m in at.metric]  # the journal shows the plan
+
+
+def test_password_gate(start):
+    run, _ = start
+    at = run(password="correct horse")
+    assert not at.exception and not at.tabs
+    by_label(at.text_input, "Password").input("wrong").run()
+    assert any("Wrong password" in e.value for e in at.error) and not at.tabs
+    by_label(at.text_input, "Password").input("correct horse").run()
+    assert not at.exception and len(at.tabs) >= 6

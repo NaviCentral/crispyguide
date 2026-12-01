@@ -18,7 +18,10 @@ PRIMARY_KEYS = {
     "daily": ["ticker", "date"],
     "fundamentals": ["ticker", "dimension", "calendardate", "date"],
     "tickers": ["table", "ticker"],
+    "actions": ["date", "action", "ticker"],
 }
+SPLIT = ("S01", DATES[350], 2.0)  # S01 splits 2-for-1
+RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 
 
 def write_table(lake, name, frame):
@@ -84,12 +87,19 @@ def synthetic_tables(fund_drift=0.0004):
         tickers.append({"table": "funds", "ticker": ticker, "name": f"Fund {ticker}",
                         "exchange": "NYSEARCA", "category": "ETF", "sector": None,
                         "industry": None, "isdelisted": "N"})
+    actions = pd.DataFrame([
+        {"date": SPLIT[1], "action": "split", "ticker": SPLIT[0], "contraticker": None,
+         "value": SPLIT[2]},
+        {"date": RENAME[2], "action": "tickerchangefrom", "ticker": RENAME[1],
+         "contraticker": RENAME[0], "value": None},
+    ])
     return {
         "funds": funds,
         "stocks": pd.concat(stocks),
         "daily": pd.concat(daily),
         "fundamentals": pd.DataFrame(fundamentals),
         "tickers": pd.DataFrame(tickers),
+        "actions": actions,
     }
 
 

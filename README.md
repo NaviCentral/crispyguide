@@ -8,7 +8,9 @@ and medium-term trading. It is analysis only: trades are placed by hand.
 Phase 1 is the data foundation: nightly ingestion from Sharadar, a local data
 lake, health checks, and a small web interface. Phase 2 adds research: two
 example strategies, a screener, a backtester and a log of every backtest run
-(see [Research](#research)).
+(see [Research](#research)). Phase 3 adds your own portfolio: Webull imports,
+holdings, performance and risk, trade lists from a strategy, a plan journal and
+watchlists (see [Portfolio](#portfolio)).
 
 ## How it fits together
 
@@ -151,6 +153,48 @@ daily returns, rebalances, holdings and quintile analysis. A strategy is a class
 in `src/crispyguide/research/strategies.py` with `rank`, `select` and `prices`
 methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 
+## Portfolio
+
+The web UI's **Portfolio** tab, per account:
+
+- **Import**: Webull orders exports, and holdings snapshots. In Webull, open
+  Account, then Orders, and export; Webull emails `Webull_Orders_Records.csv`.
+  Filled stock and ETF orders are imported, and re-importing an overlapping
+  export adds only new trades. Webull has no positions export, and order exports
+  may cover only recent months, so holdings are anchored by a **snapshot**:
+  what the account held at the close of a date, typed in or loaded from a CSV
+  with symbol, quantity and cost columns. Holdings are the latest snapshot plus
+  the trades after it; record a new snapshot whenever they drift.
+- **Holdings**: valued at the latest close, with average cost and profit.
+  Splits and ticker changes since a snapshot or trade are applied from
+  Sharadar's corporate actions.
+- **Performance and risk**: the daily return of what the account held against
+  SPY (deposits and withdrawals don't count as gains), beta, expected
+  volatility, sector weights, the most correlated holdings, and where the
+  stocks held rank on momentum, value and quality.
+- **Trade list**: orders in whole shares that move the account to the sidebar
+  strategy's targets at the latest close. The strategy only manages what it
+  could hold, so an index fund next to the stock strategy is left alone, and
+  the hold buffer applies to your real positions. Save a list as a **plan**.
+- **Journal**: each plan against the trades imported afterwards: done, partly
+  done, not done, or traded without a plan, with slippage against the planned
+  price.
+- **Watchlists**: symbols with prices and 1, 3 and 12-month returns.
+
+The same from the command line:
+
+```
+cg portfolio add-account "Webull individual"
+cg portfolio snapshot holdings.csv --account "Webull individual" --as-of 2026-11-30
+cg portfolio import-webull Webull_Orders_Records.csv --account "Webull individual"
+cg portfolio holdings --account "Webull individual"
+cg portfolio trade-list stock-factors --account "Webull individual" --cash 5000 --save
+```
+
+Everything is kept in `data/portfolio.db` (SQLite) on haruhi. Unlike the lake
+and the backtest runs, it can't be downloaded or recomputed, so include it in
+backups. Set `CG_WEB_PASSWORD` in `.env` to put a password on the web UI.
+
 ## Commands
 
 | Command | What it does |
@@ -166,6 +210,7 @@ methods. Add it to `STRATEGIES` and it appears in the CLI and the web UI.
 | `cg screen NAME` | Rank the universe on the latest close |
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |
 | `cg runs` | List saved backtests |
+| `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg web` | Start the web interface |
 | `cg jupyter` | Start JupyterLab (needs `JUPYTER_TOKEN`) |
 

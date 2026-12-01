@@ -202,6 +202,65 @@ def cmd_runs(settings, args) -> int:
     return 0
 
 
+@_research_command
+def cmd_portfolio(settings, args) -> int:
+    from .portfolio import db, holdings, importers, trades
+    from .research.data import Dataset
+
+    data_dir = settings.data_dir
+    if args.action == "accounts":
+        accounts = db.accounts(data_dir)
+        print(accounts.to_string(index=False) if len(accounts) else "no accounts yet")
+        return 0
+    if args.action == "add-account":
+        db.create_account(data_dir, args.account)
+        print(f"created account {args.account!r}")
+        return 0
+
+    account = db.account_id(data_dir, args.account)
+    if args.action == "import-webull":
+        parsed, skipped = importers.parse_webull_orders(Path(args.file).read_bytes())
+        added, existing = db.add_trades(data_dir, account, parsed, "webull")
+        print(f"{added} trades added, {existing} already imported")
+        for reason, count in skipped.items():
+            print(f"skipped {count}: {reason}")
+        return 0
+    if args.action == "snapshot":
+        positions = importers.parse_holdings(Path(args.file).read_bytes())
+        db.save_snapshot(data_dir, account, args.as_of, positions)
+        print(f"saved {len(positions)} positions as of {args.as_of}")
+        return 0
+
+    data = Dataset(settings.lake)
+    current = holdings.holdings(data, data_dir, account)
+    if args.action == "holdings":
+        since = current.since.date() if current.since is not None else "no snapshot"
+        print(f"as of the close on {current.as_of.date()}; snapshot {since}, "
+              f"{current.trades_applied} trades since\n")
+        shown = current.table[["symbol", "quantity", "avg_cost", "price", "value", "weight",
+                               "unrealized"]]
+        print(shown.to_string(index=False, float_format=lambda x: f"{x:,.2f}"))
+        print(f"\nvalue {current.value:,.2f}  realised since snapshot {current.realized:,.2f}")
+        if current.unpriced:
+            print(f"no price for: {', '.join(current.unpriced)}")
+        return 0
+    if args.action == "trade-list":
+        strategy = _strategy(args)
+        tl = trades.trade_list(strategy, data, current, args.cash, args.min_order)
+        print(f"{strategy.title}, signal {tl.signal_date.date()}, capital {tl.capital:,.2f}\n")
+        print(tl.orders[["symbol", "side", "quantity", "price", "value"]].to_string(
+            index=False, float_format=lambda x: f"{x:,.2f}"))
+        print(f"\nestimated cost {tl.estimated_cost:,.2f}, cash left {tl.cash_after:,.2f}")
+        if len(tl.unmanaged):
+            print("left alone: " + ", ".join(tl.unmanaged["symbol"]))
+        if args.save:
+            plan = db.save_plan(data_dir, account, tl.strategy, tl.params, tl.signal_date,
+                                tl.capital, tl.orders)
+            print(f"saved as plan {plan}")
+        return 0
+    raise ValueError(f"unknown portfolio action {args.action!r}")
+
+
 def _run_python_module(argv: list[str]) -> int:
     """Run `python -m ...`, replacing this process where the OS supports it.
 
@@ -300,6 +359,31 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("runs", help="list saved backtests, newest first")
     p.add_argument("--limit", type=int, default=20)
     p.set_defaults(fn=cmd_runs)
+
+    p = sub.add_parser("portfolio", help="accounts, holdings and trade lists")
+    actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("accounts", help="list accounts")
+    a = actions.add_parser("add-account", help="create an account")
+    a.add_argument("account")
+    a = actions.add_parser("import-webull", help="import a Webull orders export (CSV)")
+    a.add_argument("file")
+    a.add_argument("--account", required=True)
+    a = actions.add_parser("snapshot", help="record holdings from a CSV (symbol, quantity, cost)")
+    a.add_argument("file")
+    a.add_argument("--account", required=True)
+    a.add_argument("--as-of", required=True, metavar="YYYY-MM-DD",
+                   help="the close these holdings are as of")
+    a = actions.add_parser("holdings", help="show holdings valued at the latest close")
+    a.add_argument("--account", required=True)
+    a = actions.add_parser("trade-list", help="orders to move an account to a strategy's targets")
+    a.add_argument("strategy")
+    a.add_argument("--account", required=True)
+    a.add_argument("--cash", type=float, default=0.0, help="cash to invest as well (USD)")
+    a.add_argument("--min-order", type=float, default=100.0,
+                   help="skip resizing orders smaller than this (USD, default 100)")
+    a.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    a.add_argument("--save", action="store_true", help="save the list as a plan")
+    p.set_defaults(fn=cmd_portfolio)
 
     p = sub.add_parser("web", help="start the web interface")
     p.add_argument("--host", default="127.0.0.1")

@@ -102,7 +102,7 @@ def strategy_sidebar():
     """Strategy and parameters, shared by the Screener and Backtest tabs."""
     with st.sidebar:
         st.header("Strategy")
-        st.caption("Used by the Screener and Backtest tabs.")
+        st.caption("Used by the Screener, Backtest and Portfolio trade list.")
         name = st.selectbox("Strategy", list(strategies.STRATEGIES),
                             format_func=lambda n: strategies.STRATEGIES[n][0].title)
         cls, params_cls = strategies.STRATEGIES[name]
