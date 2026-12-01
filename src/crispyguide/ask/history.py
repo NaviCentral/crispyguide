@@ -19,7 +19,15 @@ import pandas as pd
 
 from .tools import ToolOutput
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# A question's own cost, where only the conversation's running total was kept:
+# the total after it, less the total after the question before it.
+FILL_QUESTION_COSTS = """
+UPDATE asks SET question_cost_cents = cost_cents - coalesce(
+    (SELECT max(b.cost_cents) FROM asks b WHERE b.session_id = asks.session_id AND b.id < asks.id),
+    0)
+WHERE question_cost_cents IS NULL AND cost_cents IS NOT NULL
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS asks (
     id                  INTEGER PRIMARY KEY,
@@ -64,10 +72,14 @@ def connect(data_dir: Path):
     con.row_factory = sqlite3.Row
     try:
         con.execute("PRAGMA journal_mode = WAL")
-        if con.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        if version < SCHEMA_VERSION:
             con.executescript(SCHEMA)
+            if version < 1:
+                _import_old_log(con, data_dir)
+            con.execute(FILL_QUESTION_COSTS)  # version 2
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            _import_old_log(con, data_dir)
+            con.commit()
         with con:
             yield con
     finally:

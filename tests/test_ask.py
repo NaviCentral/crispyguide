@@ -293,16 +293,19 @@ def test_history_keeps_whole_answers_and_what_each_question_cost(toolbox, tmp_pa
 def test_the_old_log_is_imported_once(tmp_path):
     old = tmp_path / "ask" / "history.jsonl"
     old.parent.mkdir(parents=True)
-    old.write_text(json.dumps({
-        "asked_at": "2026-12-01T05:29:31+00:00", "session_id": "sesn_old",
-        "question": "Which sector did best?", "answer": "Health Care.",
+    old.write_text("".join(json.dumps({
+        "asked_at": f"2026-12-01T05:{minute}:31+00:00", "session_id": "sesn_old",
+        "question": question, "answer": "Health Care.",
         "tools": [{"name": "run_sql", "input": {"sql": "SELECT 1"}, "error": False}],
-        "stop_reason": "end_turn", "cost_cents": 6}) + "\n")
+        "stop_reason": "end_turn", "cost_cents": cost}) + "\n"
+        for minute, question, cost in ((29, "Which sector did best?", 6), (31, "And worst?", 9))))
     entries = history.entries(tmp_path)
-    assert [(e["question"], e["cost_cents"]) for e in entries] == [("Which sector did best?", 6)]
+    # Only the conversation's running total was logged; each question's share is worked out.
+    assert [(e["question"], e["cost_cents"], e["question_cost_cents"]) for e in entries] == [
+        ("And worst?", 9, 3), ("Which sector did best?", 6, 6)]
     assert not old.exists() and (old.parent / "history.jsonl.imported").exists()
     assert history.load(tmp_path, entries[0]["id"])[1].calls[0].name == "run_sql"
-    assert len(history.entries(tmp_path)) == 1
+    assert len(history.entries(tmp_path)) == 2
 
 
 def test_favourites_can_be_saved_renamed_and_asked_again(toolbox, tmp_path):
