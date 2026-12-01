@@ -94,6 +94,8 @@ with health_tab:
         ),
         hide_index=True,
     )
+    usable, nas_text = config.nas_status(settings)
+    (st.success if usable else st.info)(f"**NAS storage**: {nas_text}")
     st.subheader("Checks")
     for check in validate.run(settings.lake):
         text = f"**{check.name}**: {check.detail}"

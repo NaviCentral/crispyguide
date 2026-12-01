@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -133,3 +134,25 @@ def test_mirror_waits_for_a_lake_server_that_is_starting(monkeypatch):
     with pytest.raises(requests.ConnectionError):  # gives up after the wait
         mirror_module._manifest("http://server", wait=20, sleep=slept.append)
     assert slept == [10, 10]
+
+
+def test_nas_is_used_only_when_it_is_really_mounted(tmp_path, monkeypatch):
+    import os
+
+    from crispyguide import config
+
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    monkeypatch.setenv("CG_NAS_DIR", str(tmp_path / "nas"))
+    settings = config.load()
+    (tmp_path / "nas").mkdir()
+    # An ordinary folder at the mount point isn't the share: nothing is written there.
+    assert settings.nas() is None
+    assert config.nas_status(settings) == (False, f"not mounted at {tmp_path / 'nas'}")
+
+    monkeypatch.setattr(os.path, "ismount", lambda p: str(p) == str(tmp_path / "nas"))
+    assert settings.nas() == tmp_path / "nas"
+    usable, text = config.nas_status(settings)
+    assert usable and "TB free" in text
+    monkeypatch.delenv("CG_NAS_DIR")
+    assert config.load().nas_dir == Path.home() / "nas"

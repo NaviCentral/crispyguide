@@ -30,6 +30,7 @@ def _print_checks(settings: config.Settings) -> bool:
 def cmd_status(settings, args) -> int:
     tables = store.read_manifest(settings.lake)["tables"]
     print(f"lake: {settings.lake}")
+    print(f"nas:  {config.nas_status(settings)[1]}")
     if not tables:
         print("empty. Run `cg sample` to try it, or `cg backfill` with an API key.")
         return 0
@@ -59,6 +60,7 @@ def cmd_validate(settings, args) -> int:
 
 def cmd_schedule(settings, args) -> int:
     hour, minute = (int(p) for p in args.at.split(":"))
+    log.info("NAS storage: %s", config.nas_status(settings)[1])
     while True:
         now = datetime.now()
         run_at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)

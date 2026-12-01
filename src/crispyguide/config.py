@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +30,14 @@ class Settings:
     data_dir: Path
     notebook_dir: Path
     tables: tuple[str, ...]
+    nas_dir: Path = Path.home() / "nas"
+
+    def nas(self) -> Path | None:
+        """The NAS share, for bulk data too big for this machine's own disk (text
+        corpora, vendor archives), or None when it isn't mounted. The lake and the
+        small databases stay on local disk. Mounted by deploy/macos/setup-nas.sh on
+        the server and deploy/wsl/setup-nas.sh on a worker."""
+        return self.nas_dir if os.path.ismount(self.nas_dir) else None
 
     @property
     def lake(self) -> Path:
@@ -56,4 +65,19 @@ def load() -> Settings:
         data_dir=Path(os.environ.get("CG_DATA_DIR", "./data")).expanduser().resolve(),
         notebook_dir=Path(os.environ.get("CG_NOTEBOOK_DIR", "./notebooks")).expanduser().resolve(),
         tables=tuple(t.strip() for t in tables.split(",") if t.strip()) or DEFAULT_TABLES,
+        nas_dir=Path(os.environ.get("CG_NAS_DIR") or "~/nas").expanduser(),
     )
+
+
+def nas_status(settings: Settings) -> tuple[bool, str]:
+    """Whether this process can use the NAS share, and a line saying so."""
+    folder = settings.nas_dir
+    if not os.path.ismount(folder):
+        return False, f"not mounted at {folder}"
+    try:
+        os.listdir(folder)
+        usage = shutil.disk_usage(folder)
+    except OSError as exc:
+        return False, f"mounted at {folder}, but this process can't read it ({exc.strerror})"
+    return True, (f"mounted at {folder}, {usage.free / 1e12:.2f} TB free of "
+                  f"{usage.total / 1e12:.2f} TB")

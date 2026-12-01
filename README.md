@@ -102,6 +102,36 @@ cd ~/crispyguide
 Keep the lake inside the Linux filesystem (the default, `~/crispyguide/data`);
 reading it through `/mnt/c` is much slower.
 
+## NAS storage
+
+Bulk data too big for the machines' own disks (text corpora, vendor archives)
+goes on the NAS share `//navi.home.arpa/quant`, mounted at `~/nas` on the server
+and on each worker. The lake and the small databases stay on local disk, where
+they are fast and Time Machine backs them up.
+
+Set it up once per machine, yourself, so the NAS password is typed at a hidden
+prompt and nothing else ever sees it:
+
+```
+ssh -t haruhi 'bash crispyguide/deploy/macos/setup-nas.sh'
+ssh -t friday "wsl -d Ubuntu-24.04 -u root -e bash /home/stebe/crispyguide/deploy/wsl/setup-nas.sh"
+```
+
+- **haruhi**: needs no admin rights. The share's address, with the password, is
+  saved in `~/.crispyguide-nas`, readable by `quant` only. Cron remounts it at
+  boot and checks it every five minutes (`logs/nas.log`). After a wrong password
+  it stops retrying until setup is run again, so a changed password can't lock
+  the NAS account.
+- **friday**: runs as root inside WSL, installs `cifs-utils` if it's missing,
+  saves the credentials in `/etc/crispyguide-nas.cred` (root only), and adds the
+  share to `/etc/fstab`, so it is mounted whenever WSL starts.
+
+Run either again to change the password, or with `--remove` to undo it. `cg
+status`, the scheduler's log and the Data health tab each say whether that
+process can use the share. Code asks for it with `settings.nas()`, which is
+`None` unless the share is really mounted, so nothing is ever written into an
+empty folder by mistake. `CG_NAS_DIR` moves the mount point.
+
 ## Research
 
 The web UI's **Screener** tab ranks the universe as of the latest close: what to
