@@ -155,11 +155,16 @@ class FakeStream:
     def __exit__(self, *exc):
         return False
 
+    def close(self):
+        pass
+
     def __iter__(self):
         for i, e in enumerate(self.events):
             if i == self.fail_at:
                 raise ConnectionError("stream dropped")
             yield e
+        # A real stream stays open after the last event and would wait here forever.
+        raise AssertionError("the client asked for an event after the last one")
 
 
 class FakeEvents:
@@ -234,6 +239,21 @@ def test_a_dropped_stream_catches_up_without_running_a_tool_twice(toolbox, tmp_p
     assert len(results) == 1
     assert answer.text == "Done." and answer.stop_reason == "end_turn"
     assert answer.cost_cents == 9  # read from the session, as no usage event arrived
+
+
+def test_a_question_that_runs_too_long_is_interrupted(toolbox, tmp_path):
+    class Endless(FakeStream):
+        def __iter__(self):
+            n = 0
+            while True:
+                n += 1
+                yield event("agent.thinking", f"th{n}")
+
+    ticks = iter(range(0, 100_000, 100))  # every look at the clock moves it on 100 s
+    client = fake_client([Endless([])])
+    answer = session.Asker(client, toolbox, tmp_path, clock=lambda: next(ticks)).ask("Slow one")
+    assert answer.stop_reason == "timeout"
+    assert {"type": "user.interrupt"} in client.beta.sessions.events.sent
 
 
 def test_follow_ups_reuse_the_conversation_and_report_the_cap(toolbox, tmp_path):

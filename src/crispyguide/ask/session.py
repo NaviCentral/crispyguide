@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -179,43 +180,63 @@ class Asker:
                 return True
             return False
 
+        def time_out() -> None:
+            try:
+                sessions.events.send(session_id=session_id, events=[{"type": "user.interrupt"}])
+            except Exception:
+                pass
+            answer.stop_reason = "timeout"
+
         finished = False
         first = True
         for _ in range(RECONNECTS + 1):
+            if self._clock() > deadline:
+                time_out()
+                break
             try:
                 with sessions.events.stream(session_id=session_id) as stream:
-                    if first:  # stream first, then send, so no early event is missed
-                        sessions.events.send(session_id=session_id, events=[{
-                            "type": "user.message",
-                            "content": [{"type": "text", "text": question}],
-                        }])
-                        first = False
-                    else:  # reconnected: replay whatever arrived while the stream was down
-                        for event in sessions.events.list(session_id=session_id,
-                                                          created_at_gte=sent_at, order="asc"):
-                            if event.id not in seen:
-                                seen.add(event.id)
-                                finished = handle(event) or finished
-                    for event in stream:
-                        if finished or self._clock() > deadline:
-                            break
-                        if event.id in seen:
-                            continue
-                        seen.add(event.id)
-                        finished = handle(event)
+                    # The stream can sit quiet for a long time, so the deadline closes it
+                    # rather than waiting for the next event to arrive.
+                    close = getattr(stream, "close", None)
+                    watchdog = threading.Timer(max(deadline - self._clock(), 0.0),
+                                               close or (lambda: None))
+                    watchdog.daemon = True
+                    watchdog.start()
+                    try:
+                        if first:  # stream first, then send, so no early event is missed
+                            sessions.events.send(session_id=session_id, events=[{
+                                "type": "user.message",
+                                "content": [{"type": "text", "text": question}],
+                            }])
+                            first = False
+                        else:  # reconnected: replay whatever arrived while the stream was down
+                            for event in sessions.events.list(
+                                    session_id=session_id, created_at_gte=sent_at, order="asc"):
+                                if event.id not in seen:
+                                    seen.add(event.id)
+                                    finished = handle(event) or finished
+                        if not finished:
+                            # Stop at the event that finishes the question: nothing more
+                            # arrives after it, so asking for the next one would wait forever.
+                            for event in stream:
+                                if event.id not in seen:
+                                    seen.add(event.id)
+                                    if handle(event):
+                                        finished = True
+                                        break
+                                if self._clock() > deadline:
+                                    break
+                    finally:
+                        watchdog.cancel()
                 if finished:
-                    break
-                if self._clock() > deadline:
-                    sessions.events.send(session_id=session_id,
-                                         events=[{"type": "user.interrupt"}])
-                    answer.stop_reason = "timeout"
                     break
             except AskError:
                 raise
             except Exception as exc:  # a dropped stream: reconnect and catch up
                 if first:
                     raise AskError(f"couldn't start the question: {exc}") from None
-                notify("error", f"connection dropped ({type(exc).__name__}); reconnecting")
+                if self._clock() <= deadline:
+                    notify("error", f"connection dropped ({type(exc).__name__}); reconnecting")
         else:
             answer.stop_reason = "disconnected"
 
