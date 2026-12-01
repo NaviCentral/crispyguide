@@ -605,7 +605,13 @@ def cmd_filings(settings, args) -> int:
     usual = ["risk_cosine", "sim_cosine", "mdna_cosine", "risk_jaccard",
              *[m for m in measures.SEMANTIC if m in table and table[m].notna().any()]]
     for measure in args.measure or usual:
-        result = study.study(data, table, measure)
+        if args.by_size:
+            print(f"\n{measure}: the gap between the least and most changed fifths, by the "
+                  "companies' market value at the time")
+            print(study.by_size(data, table, measure).to_string(
+                index=False, float_format=lambda x: f"{x:.3f}"))
+            continue
+        result = study.study(data, table, measure, args.min_mcap or None)
         print(f"\n{measure}: fifths of companies by how similar the report was to the year "
               f"before, {result.attrs['from']:%Y-%m} to {result.attrs['to']:%Y-%m}")
         print(result.to_string(index=False, float_format=lambda x: f"{x:.3f}"))
@@ -868,6 +874,11 @@ def main(argv: list[str] | None = None) -> int:
     a = actions.add_parser("study", help="did the companies that changed most do worse?")
     a.add_argument("--measure", action="append", metavar="NAME",
                    help="which measure (repeatable; default: the main four)")
+    a.add_argument("--min-mcap", type=float, default=300.0, metavar="USD_M",
+                   help="only companies worth at least this (USD millions) when placed; "
+                        "0 for all (default 300, the models' floor)")
+    a.add_argument("--by-size", action="store_true",
+                   help="one line per size band instead of the fifths")
     p.set_defaults(fn=cmd_filings)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "

@@ -4,10 +4,12 @@
     <filings dir>/parts/<cik>/<accession>.json.gz    its risk and discussion sections
     <filings dir>/index.parquet               one row per report held
     <data dir>/filings/changes.parquet        each report against the year before
+    <lake>/filing_changes.parquet             the same, as a table in the lake
 
 The raw reports and their sections are bulk data and live on the NAS; the small
 table of measurements is copied to the data directory, so everything that uses it
-works with the NAS switched off.
+works with the NAS switched off, and published in the lake, where the models, SQL
+and the assistant read it and from where workers mirror it.
 
 Fetching resumes: a report already on disk is never downloaded again.
 """
@@ -15,6 +17,7 @@ Fetching resumes: a report already on disk is never downloaded again.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 from concurrent.futures import ProcessPoolExecutor
@@ -22,7 +25,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from .. import store
 from ..research.data import STOCK_CATEGORIES, Dataset
+from ..sharadar import TableSchema
 from . import changes as measures
 from . import text as texts
 from .edgar import ANNUAL, Edgar, EdgarError
@@ -261,7 +266,44 @@ def measure(root: Path, data_dir: Path, workers: int | None = None, progress=Non
     tmp = out / "changes.parquet.tmp"
     table.to_parquet(tmp, index=False)
     os.replace(tmp, out / "changes.parquet")
+    publish(data_dir / "lake", table)
     return table
+
+
+LAKE_TABLE = "filing_changes"
+LAKE_COLUMNS = {
+    "ticker": "VARCHAR", "cik": "BIGINT", "accession": "VARCHAR", "form": "VARCHAR",
+    "filed": "DATE", "period": "VARCHAR", "words": "DOUBLE", "risk_words": "DOUBLE",
+    "mdna_words": "DOUBLE",
+    **{name: "DOUBLE" for name in (*measures.MEASURES, *measures.SEMANTIC)},
+}
+
+
+def publish(lake: Path, table: pd.DataFrame) -> bool:
+    """Put the measurements in the lake as the filing_changes table: one row per
+    report that could be read. Does nothing where there is no lake. Returns whether
+    the table changed."""
+    if not (lake / store.MANIFEST).exists():
+        return False
+    out = table[table["error"].isna()] if "error" in table else table
+    out = out.reindex(columns=list(LAKE_COLUMNS)).sort_values(["ticker", "filed", "accession"])
+    numeric = [c for c, kind in LAKE_COLUMNS.items() if kind == "DOUBLE"]
+    out[numeric] = out[numeric].astype(float)
+    out["cik"] = out["cik"].astype("int64")
+    out["filed"] = pd.to_datetime(out["filed"]).dt.date  # DuckDB reads these as DATE
+    out = out.reset_index(drop=True)
+    digest = hashlib.sha256(
+        pd.util.hash_pandas_object(out.astype({"filed": str}), index=False)
+        .to_numpy().tobytes()).hexdigest()
+    version = f"{out['filed'].max()}:{digest[:12]}" if len(out) else "empty"
+    if store.read_manifest(lake)["tables"].get(LAKE_TABLE, {}).get("version") == version:
+        return False
+    tmp = lake / f"{LAKE_TABLE}.parquet.tmp"
+    out.to_parquet(tmp, index=False, compression="zstd")
+    store.replace_file(tmp, lake / f"{LAKE_TABLE}.parquet")
+    store.record_table(lake, TableSchema(LAKE_TABLE, LAKE_COLUMNS, ("accession",)),
+                       rows=len(out), version=version, source="edgar")
+    return True
 
 
 def changes(data_dir: Path) -> pd.DataFrame:

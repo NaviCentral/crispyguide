@@ -53,16 +53,22 @@ FEATURES = {
     "ins_officer_buyers_6m": "Officers and directors among the 6-month buyers",
     "ins_sellers_6m": "Different insiders who sold in the past 6 months",
     "ins_buy_value_6m": "Insider purchases over 6 months / market capitalisation, capped",
+    # Filings: the latest annual report's risk factors against the previous year's
+    "fil_risk_same": "How closely the risk factors repeat last year's (similarity of word counts)",
+    "fil_risk_new": "Share of the risk-factor passages that are new this year, by meaning",
 }
 # Features that came from one source, so a model can be trained with and without
 # them to see what they add (train.py's ablations).
-GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))}
+GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_")),
+          "filings": tuple(name for name in FEATURES if name.startswith("fil_"))}
 # Groups still on trial: built and tested in every training run, but not given to
 # the models that rank stocks until they have shown they help. The insider signals
 # are here because, over 219 months, they left XGBoost's ranking skill no better
 # (mean IC 0.029 with them, 0.032 without): its universe is larger, liquid
 # companies, where insider buying has carried no signal.
-CANDIDATES = ("insider",)
+# The filings signals (how much a company rewrote its risk factors) are new: a study
+# of fifths found the biggest rewriters lagging, and this is where that is tested.
+CANDIDATES = ("insider", "filings")
 
 
 def production() -> list[str]:
@@ -98,6 +104,7 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     usable = [d for d in dates if data.calendar.get_loc(d) >= WARMUP]
     snapshot = data.stock_snapshot(usable)
     insiders = dict(iter(data.insider_activity(usable).groupby("date")))
+    reports = dict(iter(data.filing_changes(usable).groupby("date")))
     # Insider activity is known from a full window after the first filing on record;
     # before that it is missing, not zero.
     covered = data.insider_coverage()
@@ -164,6 +171,14 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
         else:
             for name in GROUPS["insider"]:
                 f[name] = np.nan
+
+        # The latest annual report against the year before. No report measured
+        # (none filed in the past year, or none before it to compare) is missing.
+        report = reports.get(date)
+        report = (report.set_index("ticker") if report is not None
+                  else pd.DataFrame(columns=["risk_cosine", "risk_new_share"]))
+        f["fil_risk_same"] = report["risk_cosine"].reindex(tickers)
+        f["fil_risk_new"] = report["risk_new_share"].reindex(tickers)
 
         f = f[f["mom_12_1"].notna()]  # a year of history, as stock-factors requires
         frames.append(pd.concat([s.loc[f.index, list(INFO)], f], axis=1)

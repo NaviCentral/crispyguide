@@ -42,6 +42,15 @@ def rewrite_after(tables, cutoff):
     for column in ("ebit", "gp", "revenue", "netinc", "ncfo", "fcf", "equity"):
         late[column] = 1e12
     tables["fundamentals"] = pd.concat([fundamentals, late])
+    # And every company files a rewritten annual report: on the day itself (which
+    # may be after the close) and the day after.
+    reports = tables["filing_changes"]
+    for days, tag in ((0, "8"), (1, "9")):
+        new = reports.copy()
+        new["filed"] = cutoff + pd.Timedelta(days=days)
+        new["accession"] = new["accession"].str[:-1] + tag
+        new["risk_cosine"], new["risk_new_share"] = 0.2, 0.9 - new["cik"] / 1e5
+        tables["filing_changes"] = pd.concat([tables["filing_changes"], new])
     return tables
 
 
@@ -53,6 +62,27 @@ def test_features_use_only_what_was_public_on_the_date(tmp_path):
     after = features.build(rewritten, [signal])
     assert len(before) > 20 and before[list(features.FEATURES)].notna().mean().min() > 0.5
     pd.testing.assert_frame_equal(before, after)
+
+
+def test_filings_signals_are_built_but_on_trial(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    signal = signals(data)[3]
+    frame = features.build(data, [signal]).set_index("ticker")
+    # The latest report's measures, as filed before the date: S02's risk factors are
+    # 0.002 less similar than S00's.
+    assert frame.loc["S00", "fil_risk_same"] == pytest.approx(0.99)
+    assert frame.loc["S02", "fil_risk_same"] == pytest.approx(0.988)
+    assert frame.loc["S14", "fil_risk_new"] == pytest.approx(0.05)
+    assert frame.loc["S06", "fil_risk_new"] == pytest.approx(0.11)
+    assert features.GROUPS["filings"] == ("fil_risk_same", "fil_risk_new")
+    assert "filings" in features.CANDIDATES
+    assert not set(features.GROUPS["filings"]) & set(features.production())
+    # Without the table the signals are missing, and everything else is unchanged.
+    plain = {k: v for k, v in synthetic_tables().items() if k != "filing_changes"}
+    bare = features.build(build_lake(tmp_path / "plain", plain), [signal]).set_index("ticker")
+    assert bare[list(features.GROUPS["filings"])].isna().all().all()
+    used = features.production()
+    pd.testing.assert_frame_equal(bare[used], frame[used])
 
 
 def test_labels_are_the_next_holding_period(tmp_path):

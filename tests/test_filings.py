@@ -9,9 +9,10 @@ import zlib
 import numpy as np
 import pandas as pd
 import pytest
-from synthetic import DATES, build_lake
+from synthetic import DATES, build_lake, synthetic_tables
 
 from crispyguide.filings import changes, corpus, edgar, study, text
+from crispyguide.research.data import Dataset
 
 CONTACT = "Test Person test@example.com"
 
@@ -241,6 +242,39 @@ def test_a_rewritten_risk_section_scores_as_changed(tmp_path):
     # Parsed sections are kept, so a second pass doesn't read the raw reports again.
     assert len(list((root / "parts").rglob("*.json.gz"))) == 30
 
+    # The measurements are in the lake too, where the models and SQL read them.
+    lake = Dataset(tmp_path / "lake")
+    held = lake.query("SELECT ticker, filed, risk_cosine, typeof(filed) AS kind "
+                      "FROM filing_changes ORDER BY ticker, filed")
+    assert len(held) == 30 and set(held["kind"]) == {"DATE"}
+    assert held["risk_cosine"].notna().sum() == 20  # each company's first has no year before
+    assert corpus.publish(tmp_path / "lake", table) is False  # unchanged: not rewritten
+    assert corpus.publish(tmp_path / "nowhere", table) is False  # no lake there
+
+
+def test_research_sees_a_report_from_the_day_after_it_is_filed_for_a_year(tmp_path):
+    tables = synthetic_tables()
+    first = tables["filing_changes"]  # S00 files on day 200, S05 on day 205
+    second = first[first["ticker"] == "S00"].assign(
+        filed=DATES[300], accession="0000001000-22-000001", risk_cosine=0.5)
+    tables["filing_changes"] = pd.concat([first, second])
+    data = build_lake(tmp_path / "lake", tables)
+    days = [DATES[200], DATES[201], DATES[205], DATES[300], DATES[301]]
+    seen = data.filing_changes(days).set_index(["date", "ticker"])["risk_cosine"]
+    assert (DATES[200], "S00") not in seen.index  # filed that day: not known at its close
+    assert seen[(DATES[201], "S00")] == pytest.approx(0.99)
+    assert (DATES[205], "S05") not in seen.index and (DATES[300], "S05") in seen.index
+    # The newer report replaces the older one the day after it is filed.
+    assert seen[(DATES[300], "S00")] == pytest.approx(0.99)
+    assert seen[(DATES[301], "S00")] == pytest.approx(0.5)
+    # A report more than a year old no longer counts.
+    late = build_lake(tmp_path / "late", {**tables, "filing_changes": first.assign(
+        filed=DATES[0] - pd.Timedelta(days=200))})
+    assert len(late.filing_changes([DATES[100]])) == 40
+    assert late.filing_changes([DATES[150]]).empty
+    plain = {k: v for k, v in synthetic_tables().items() if k != "filing_changes"}
+    assert build_lake(tmp_path / "plain", plain).filing_changes(days).empty
+
 
 TOPIC_WORDS = {"supplier", "risk", "cyber", "threat", "revenue", "trend", "item", "factors"}
 
@@ -324,6 +358,21 @@ def test_the_study_compares_fifths_of_companies(tmp_path):
     assert result.attrs["from"] > DATES[260]
     with pytest.raises(ValueError, match="not enough"):
         study.study(data, table.head(5), "risk_cosine")
+
+    # By size: only companies in the band on the day they are placed, compared with
+    # each other. Every synthetic stock is worth about $1bn.
+    everyone = study.study(data, table, "risk_cosine", min_mcap=1.0)
+    assert everyone["excess a year"].tolist() == pytest.approx(result["excess a year"].tolist())
+    caps = study.market_caps(data, [DATES[281]])
+    floor = float(caps.loc[DATES[281]].reindex(tickers).quantile(0.2))
+    larger = study.study(data, table, "risk_cosine", min_mcap=floor)
+    assert larger["companies a month"].iloc[0] < 6
+    with pytest.raises(ValueError, match="not enough"):
+        study.study(data, table, "risk_cosine", min_mcap=1e9)
+    bands = study.by_size(data, table, "risk_cosine")
+    assert list(bands["size"])[:2] == ["$300M and over", "$300M to $2bn"]
+    assert bands["gap a year"].iloc[0] == pytest.approx(
+        result.set_index("group").loc["similar minus changed", "excess a year"])
 
 
 def test_the_command_line_reports_status_and_needs_a_contact(tmp_path, monkeypatch, capsys):

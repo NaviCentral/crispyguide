@@ -23,6 +23,7 @@ PRIMARY_KEYS = {
     "sp500": ["date", "action", "ticker"],
     "rates": ["date"],
     "macro": ["series", "date", "known_from"],
+    "filing_changes": ["accession"],
 }
 SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
@@ -34,7 +35,7 @@ RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 def write_table(lake, name, frame):
     lake.mkdir(parents=True, exist_ok=True)
     frame = frame.copy()
-    for column in ("date", "calendardate"):
+    for column in ("date", "calendardate", "filed"):
         if column in frame:
             frame[column] = pd.to_datetime(frame[column]).dt.date  # DuckDB sees DATE
     frame.to_parquet(lake / f"{name}.parquet", index=False)
@@ -141,6 +142,7 @@ def synthetic_tables(fund_drift=0.0004):
         "tickers": pd.DataFrame(tickers),
         "actions": actions,
         "insiders": insider_filings(closes_of),
+        "filing_changes": filing_changes(),
         "sp500": pd.DataFrame(
             [{"date": DATES[100], "action": "historical", "ticker": t} for t in SP500]
             + [{"date": DATES[-1], "action": "current", "ticker": t} for t in SP500[:-1]]),
@@ -191,6 +193,27 @@ def insider_filings(closes_of):
     file("S20", 300, "Opt Olga", ad="DA")  # an option, not shares
     file("S20", 300, "Grant Gus", code="A")  # a grant, not a purchase
     file("S20", 300, "Able Ann", form="RESTATED - 4")  # repeats a filing
+    return pd.DataFrame(rows)
+
+
+FILED_FROM = 200  # stock k's annual report is filed on day FILED_FROM + k % 20
+
+
+def filing_changes():
+    """One annual report per stock, already compared with the year before: stock k's
+    risk factors are k/1000 less similar than S00's, and S07, S14, ... have the
+    most new passages."""
+    rows = []
+    for k in range(40):
+        rows.append({
+            "ticker": f"S{k:02d}", "cik": 1000 + k, "accession": f"{1000 + k:010d}-21-000001",
+            "form": "10-K", "filed": DATES[FILED_FROM + k % 20], "period": "2020-09-30",
+            "words": 40_000.0, "risk_words": 9_000.0, "mdna_words": 8_000.0,
+            "sim_cosine": 0.99, "sim_jaccard": 0.9, "risk_cosine": 0.99 - k / 1000,
+            "risk_jaccard": 0.9, "mdna_cosine": 0.99, "mdna_jaccard": 0.8,
+            "length_change": 0.02, "risk_length_change": 0.03, "risk_semantic": 0.9,
+            "risk_new_share": 0.05 + (k % 7) / 100, "risk_dropped_share": 0.04,
+        })
     return pd.DataFrame(rows)
 
 

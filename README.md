@@ -384,12 +384,14 @@ large ones over the period, and costs took 1.6% a year.
 - **Your stocks**: the Portfolio tab shows insider buyers and sellers over six
   months for each holding and watchlist stock.
 
-## Company filings (pilot)
+## Company filings
 
 Published research ("Lazy Prices") finds that companies whose annual reports
-change a lot from one year to the next go on to underperform. The pilot tests
+change a lot from one year to the next go on to underperform. A pilot tested
 that on the 814 companies that have been in the S&P 500 at some time since 2010,
 delisted ones included: 11,777 annual reports from the 808 of them that filed any.
+The full corpus covers every company the models could rank: ordinary US shares
+worth $300M or more at some time since 2009, about 7,000 companies.
 
 ```
 cg filings status     # what is held and measured
@@ -397,7 +399,12 @@ cg filings fetch      # download the reports not yet held (resumes; needs CG_SEC
 cg filings measure    # compare each report with the same company's previous one
 cg filings embed      # on the GPU worker: what is new in each risk section, by meaning
 cg filings study      # did the companies that changed most do worse?
+cg filings study --by-size   # the same, for small, mid-sized and large companies
 ```
+
+`cg filings fetch --universe pilot` keeps to the S&P 500 set. A company fetched in
+full in the past five days isn't asked about again, and ten failed requests in a
+row stop the run, so the SEC is never asked thousands of times for nothing.
 
 - **Fetching.** Reports come from the SEC's EDGAR service, which is free and needs
   no key but asks every automated client to say who it is. Set `CG_SEC_CONTACT`
@@ -446,6 +453,16 @@ them needed a t-statistic near 2.7 to be convincing on its own, and these are
 large companies, where the research found the effect weakest. It is enough to
 justify the full corpus (every company the models rank), where the test is the
 one every signal here faces: does it improve the models out of sample.
+
+**From measurements to the models.** `cg filings measure` also publishes its table
+in the lake as `filing_changes` (one row per report: ticker, filed, the measures),
+so SQL, Ask and the worker's mirror all see it. Research reads it through
+`Dataset.filing_changes(dates)`: each company's latest report filed before the
+date and within the past year. Two of the measures are candidate signals for the
+models (`fil_risk_same`, the word-count similarity of the risk section, and
+`fil_risk_new`, its share of new passages): like the insider signals they are
+built and tested in every training run, and given to the models that rank
+stocks only if they improve them. `cg ml status` shows the comparison.
 
 ## Portfolio construction
 

@@ -82,6 +82,15 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
   known on a past day D filter known_from <= D AND (known_until IS NULL OR
   known_until >= D). Inflation is the change in the CPI index over 12 months. Not
   every lake has this table.
+- filing_changes: one row per annual report (10-K) read from the SEC: ticker,
+  filed (the day it became public), period, words, and how it compares with the
+  same company's report a year earlier, each from 0 (nothing in common) to 1
+  (identical): risk_cosine and risk_jaccard (the risk-factors section),
+  mdna_cosine (management's discussion), sim_cosine (the whole report). Also
+  risk_new_share and risk_dropped_share (the share of risk passages that are new
+  this year, or were dropped). NULL where there was no earlier report to compare.
+  Companies that rewrote their risk factors most have tended to lag; use a report
+  only from the day after it was filed. Not every lake has this table.
 History: stock and SPY prices from the end of 1997 (nearly 29 years, through the
 dot-com bust, 2008, 2020 and 2022), daily metrics from December 1998, fundamentals
 from the 1990s. Many ETFs start later; check a fund's first price date before

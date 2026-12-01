@@ -44,6 +44,9 @@ INSIDER_RECENT_DAYS = 91  # and as "the past 3 months"
 INSIDER_DEAL_BUYERS = 4  # this many insiders, same day and price: an offering
 INSIDER_PRICE_BAND = (0.8, 1.25)  # of that day's close; outside it, not a market trade
 INSIDER_SEASONING_DAYS = 365  # after listing, while IPO allocations are still being filed
+FILING_FRESH_DAYS = 365  # an annual report counts until the next one is due
+FILING_MEASURES = ("risk_cosine", "risk_jaccard", "risk_semantic", "risk_new_share",
+                   "risk_dropped_share", "risk_length_change", "sim_cosine", "mdna_cosine")
 
 
 def as_dates(values) -> pd.DatetimeIndex:
@@ -242,6 +245,32 @@ class Dataset:
             return both.reindex(self.calendar)
 
         return self._cached("rates", load)
+
+    def filing_changes(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """How each company's latest annual report differs from the one before, as
+        known at each date: the report must have been filed before the date (one
+        filed that day may have come after the close) and within the past year.
+        Columns: date, ticker, filed and FILING_MEASURES. Empty when the lake has
+        no filing_changes table (see filings/corpus.py)."""
+        columns = ["date", "ticker", "filed", *FILING_MEASURES]
+        if "filing_changes" not in self.version or not len(dates):
+            return pd.DataFrame(columns=columns)
+        return self._by_dates("filings", dates, self._query_filings)
+
+    def _query_filings(self, dates) -> pd.DataFrame:
+        frame = self.query(
+            f"""
+            WITH days AS (SELECT unnest($dates) AS date)
+            SELECT days.date, f.ticker, f.filed, {", ".join("f." + m for m in FILING_MEASURES)}
+            FROM days JOIN filing_changes f
+              ON f.filed < days.date AND f.filed >= days.date - INTERVAL {FILING_FRESH_DAYS} DAY
+            QUALIFY row_number() OVER (PARTITION BY days.date, f.ticker
+                                       ORDER BY f.filed DESC, f.accession DESC) = 1
+            ORDER BY days.date, f.ticker
+            """, {"dates": [pd.Timestamp(d).date() for d in dates]})
+        for column in ("date", "filed"):
+            frame[column] = as_dates(frame[column])
+        return frame
 
     def _macro_rows(self, series: str) -> pd.DataFrame:
         if "macro" not in self.version:
