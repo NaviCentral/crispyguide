@@ -59,7 +59,9 @@ FEATURES = {
     "ins_officer_buyers_6m": "Officers and directors among the 6-month buyers",
     "ins_sellers_6m": "Different insiders who sold in the past 6 months",
     "ins_buy_value_6m": "Insider purchases over 6 months / market capitalisation, capped",
-    # Filings: the latest annual report's risk factors against the previous year's
+    # Filings: the latest annual report against the previous year's
+    "fil_report_same": "How closely the whole annual report repeats last year's (similarity "
+                       "of word counts)",
     "fil_risk_same": "How closely the risk factors repeat last year's (similarity of word counts)",
     "fil_risk_new": "Share of the risk-factor passages that are new this year, by meaning",
     # Earnings: the latest results announcement, and the quarter it reported
@@ -210,7 +212,8 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
         # (none filed in the past year, or none before it to compare) is missing.
         report = reports.get(date)
         report = (report.set_index("ticker") if report is not None
-                  else pd.DataFrame(columns=["risk_cosine", "risk_new_share"]))
+                  else pd.DataFrame(columns=["sim_cosine", "risk_cosine", "risk_new_share"]))
+        f["fil_report_same"] = report["sim_cosine"].reindex(tickers)
         f["fil_risk_same"] = report["risk_cosine"].reindex(tickers)
         f["fil_risk_new"] = report["risk_new_share"].reindex(tickers)
 

@@ -89,7 +89,9 @@ def test_filings_signals_are_built_but_on_trial(tmp_path):
     assert frame.loc["S02", "fil_risk_same"] == pytest.approx(0.988)
     assert frame.loc["S14", "fil_risk_new"] == pytest.approx(0.05)
     assert frame.loc["S06", "fil_risk_new"] == pytest.approx(0.11)
-    assert features.GROUPS["filings"] == ("fil_risk_same", "fil_risk_new")
+    assert frame.loc["S00", "fil_report_same"] == pytest.approx(0.995)
+    assert frame.loc["S04", "fil_report_same"] == pytest.approx(0.991)
+    assert features.GROUPS["filings"] == ("fil_report_same", "fil_risk_same", "fil_risk_new")
     assert "filings" in features.CANDIDATES
     assert not set(features.GROUPS["filings"]) & set(features.production())
     # Without the table the signals are missing, and everything else is unchanged.

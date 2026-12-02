@@ -223,15 +223,16 @@ FILED_FROM = 200  # stock k's annual report is filed on day FILED_FROM + k % 20
 
 def filing_changes():
     """One annual report per stock, already compared with the year before: stock k's
-    risk factors are k/1000 less similar than S00's, and S07, S14, ... have the
-    most new passages."""
+    risk factors are k/1000 less similar than S00's, its whole report up to 0.004
+    less, and S07, S14, ... have the most new passages."""
     rows = []
     for k in range(40):
         rows.append({
             "ticker": f"S{k:02d}", "cik": 1000 + k, "accession": f"{1000 + k:010d}-21-000001",
             "form": "10-K", "filed": DATES[FILED_FROM + k % 20], "period": "2020-09-30",
             "words": 40_000.0, "risk_words": 9_000.0, "mdna_words": 8_000.0,
-            "sim_cosine": 0.99, "sim_jaccard": 0.9, "risk_cosine": 0.99 - k / 1000,
+            "sim_cosine": 0.995 - (k % 5) / 1000, "sim_jaccard": 0.9,
+            "risk_cosine": 0.99 - k / 1000,
             "risk_jaccard": 0.9, "mdna_cosine": 0.99, "mdna_jaccard": 0.8,
             "length_change": 0.02, "risk_length_change": 0.03, "risk_semantic": 0.9,
             "risk_new_share": 0.05 + (k % 7) / 100, "risk_dropped_share": 0.04,
