@@ -346,6 +346,57 @@ period's value as last published by then.
   (five days for claims). The other monthly releases are on record for the
   whole period.
 
+### Two filters built on it, and what they add
+
+Two settings on the ETF rotation read this data. Both are off by default.
+
+- **`credit_filter`**: while corporate bonds' yield over Treasuries (the Baa
+  spread, averaged over a month) is at least this many percentage points above
+  its low of the past year, stock and corporate bond funds are replaced by
+  T-bills. Spreads widen when lenders grow afraid of defaults.
+- **`jobs_filter`**: while the unemployment rate's 3-month average is at least
+  this many points above its low of the past year, stock funds are replaced by
+  T-bills. At 0.5 this is the Sahm rule, which has come early in every US
+  recession since 1970. It is worked out from the figures as published at the
+  time: on those it turned on in July 2001, May 2008, May 2020 and August 2024.
+
+`Dataset.credit_stress()` and `Dataset.jobless_rise()` give the two readings at
+each close, and the screen says where each filter in use stands.
+`cg sweep run etf-rotation --preset macro` tests them across 144 variants. The
+thresholds were chosen by how often each filter is on, before any backtest.
+
+Each row compares variants that differ in nothing but the filter, across nine
+combinations of portfolio size and lookback (1999 to 2026, after costs):
+
+| Filter | Acts at | On, share of days | Return a year | Sharpe ratio | Deepest drawdown | Better Sharpe in |
+|---|---|---|---|---|---|---|
+| Credit | 0.5 points | 28% | -0.7 pts | -0.02 | 1.1 pts deeper | 1 of 9 |
+| Credit | 0.75 | 14% | -0.4 pts | -0.02 | 0.3 pts deeper | 1 of 9 |
+| Credit | 1.0 | 7% | -0.2 pts | -0.01 | 0.1 pts shallower | 2 of 9 |
+| Jobs | 0.3 | 26% | -1.8 pts | -0.08 | 0.2 pts shallower | 0 of 9 |
+| Jobs | 0.5 (the Sahm rule) | 17% | -1.3 pts | -0.05 | 0.2 pts shallower | 0 of 9 |
+| Jobs | 0.7 | 15% | -1.2 pts | -0.05 | 0.2 pts shallower | 0 of 9 |
+
+Neither earns a place, and the best of the 144 variants has both off. The
+reason is the same for both:
+
+- **The rotation is already out.** Its own rule, holding T-bills in place of any
+  fund that isn't beating them, had left stocks before either filter spoke: with
+  no filter the default rotation made 9% in 2008.
+- **The filters stay on through the recovery.** Unemployment and credit spreads
+  peak after the stock market has turned. The jobs filter was on from May 2008
+  to July 2010 and from May 2020 to May 2021, and cost the default rotation 15
+  points in 2009, 18 in 2020 and 10 in 2021. The credit filter at 0.5 cost it
+  over 10 points in each of 2009, 2010 and 2020.
+- **Where they helped is smaller.** The credit filter added 15 points in 2000,
+  6 in 2008 and 13 over 2015-16; the jobs filter 6 in 2002 and under 4 in 2008.
+  Over the 28 years, on the default rotation, the credit filter at 0.5 was ahead
+  in 4 and behind in 8, and the jobs filter at 0.5 ahead in 2 and behind in 5.
+
+This is the result the yield-curve filter gave. Each of these indicators does
+mark bad times for stocks; none adds to a momentum rule that reads the bad times
+from prices, sooner.
+
 ## Insider trades
 
 Sharadar's `insiders` table (SEC Forms 3, 4 and 5, from 2008) is in the lake and
@@ -532,6 +583,7 @@ history. A sweep runs the whole neighbourhood of settings and shows:
 cg sweep run stock-factors                      # the standard grid: 336 variants
 cg sweep run blend --preset construction        # veto, limits, sizing, volatility target
 cg sweep run etf-rotation --preset rates        # what Treasury yields add
+cg sweep run etf-rotation --preset macro        # what the credit and jobs filters add
 cg sweep run etf-rotation --grid top_n 1 2 3 --grid cash_filter true false
 cg sweep list
 cg sweep show ID
