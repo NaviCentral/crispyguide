@@ -21,10 +21,12 @@ what to buy.
 
 Where it is going, in order:
 
-1. **A test bench and a findings record.** Built: see [Observatory](#observatory).
-2. **What is changing.** A market page of gauges against their own history;
-   market-wide totals of insider trades, short interest, share issuance and
-   warnings; and whatever is furthest from normal.
+1. **A test bench and a findings record.** Built: see
+   [Studying a condition](#studying-a-condition) and [Findings](#findings).
+2. **What is changing.** Built: a market page of gauges against their own
+   history, with market-wide totals of insider trades, short interest, share
+   issuance and warnings, and whatever is furthest from normal
+   ([What is changing](#what-is-changing)).
 3. **What companies are saying.** How often a phrase or an idea appears in
    annual reports over the years, and which newly added risks are spreading.
 4. **How things are connected.** Companies that describe themselves alike or
@@ -174,6 +176,79 @@ empty folder by mistake. `CG_NAS_DIR` moves the mount point.
 
 ## Observatory
 
+### What is changing
+
+The **Market** tab (and `cg market`) is the first page: about fifty gauges, each
+one reading a month of something about the stocks the models rank or about the
+economy.
+
+| Group | Gauges |
+|---|---|
+| Prices | The share of stocks that rose last month, are up over the year, are near a 52-week high or far below it; how differently stocks moved, and how alike (the average correlation between pairs); the typical stock's volatility |
+| What has been paying | The best fifth of stocks less the worst over the past 3 and 12 months: on momentum, cheapness, profitability, size and calmness, and on the model's own ranking |
+| Valuation | The typical earnings yield, the gap between cheap and dear, the share of loss-making companies |
+| Results | Revenue growth, the share with earnings up on a year ago, debt to assets |
+| Insiders | Companies with insider buying, and with selling; buyers among the insiders trading |
+| Short interest | The typical stock's, the total by value, the share heavily shorted |
+| Share issuance | Net issuance by value, companies issuing, companies buying back |
+| Warnings | Companies with a warning in force, with two or more, and with each kind; how much of the typical report's risk text is new |
+| Economy and rates | The S&P 500 against its trend and over the year, VIX, the 10-year yield and the curve, the federal funds rate, inflation and what is expected, credit spreads, unemployment and new claims, industrial production |
+
+Most are also worked out for each sector. They come from the study panel
+(below) and the lake, as known at each month end and at the latest close, and
+are rebuilt each morning.
+
+A reading means little alone, so each is set against its own history: the share
+of its earlier months that today's is higher than. The page opens with the ones
+**furthest from normal**, in the top or bottom twentieth of at least five years
+of their own history, for the market and then sector by sector. At the close on
+1 December 2026 those were:
+
+- new unemployment claims, at 189,000: lower than in 99% of 336 earlier months;
+- the credit spread, at 1.56 points: lower than in 96%;
+- profitable companies, 14.8% ahead of unprofitable ones over three months:
+  higher than in 98%;
+- short interest in the typical stock, at 5.7% of its shares: the top twentieth
+  of the 107 months FINRA's files cover, from 4.7% a year before.
+
+And among the sectors: 46% of energy companies had a warning in force, the most
+in 256 months and up from 32% a year before, most of it private sales of shares;
+insiders were buying at 18% of healthcare companies, the fewest in 221 months,
+down from 29%; and utilities' debt stood at a record 44% of their assets.
+
+Pick any gauge for its history and **what followed readings like today's**: the
+earlier months when it was at or beyond today's level, and what the average
+stock returned over the next 3 and 12 months (for a sector's gauge, that
+sector's stocks less the market). Such months come in runs, so they are counted
+as separate spells, and the run leading up to today is today's spell, not an
+earlier one:
+
+```
+$ cg market show credit_spread
+Credit spread: 1.56 at 2026-12-01. Baa corporate bond yield over the 10-year Treasury: wide when
+lenders fear defaults. That is higher than in 4% of the 336 earlier months since 1998-12 (their
+middle: 2.27; range 1.43 to 6.06). Three months ago it was 1.54, a year ago 1.78.
+
+It has been this low or lower for 5 of the latest months. Before that it was in 11 months, in 2
+separate spells (beginning 2007-01, 2024-02).
+
+Over the next year the average stock returned +6.8% on average, against +11.4% in all months; by
+spell, from -2.4% to +7.7%.
+
+2 spells is too few to expect the same again: read it as what happened, not what will.
+```
+
+That last line is the point. The page is a record of what happened, not a
+forecast: two spells are two examples however many months they lasted. A gauge
+that looks as if it leads something is a candidate for stage 5, where it would
+have to hold in both halves of its history.
+
+```
+cg market                                   # every gauge, and what is furthest from normal
+cg market show warned --sector Energy       # one gauge: its history, and what followed
+cg market list                              # the gauges and what they mean
+```
+
 ### Studying a condition
 
 The **Study** tab (and `cg study run`) answers one kind of question: when stocks
@@ -219,8 +294,8 @@ functions is refused.
 
 The measures sit in a panel of every ranked stock at every month end (575,000
 rows from the end of 1998), kept in `data/observatory/` and rebuilt by the
-scheduler each morning in about half a minute. A study then takes under a
-second.
+scheduler each morning in about half a minute, with the gauges. A study then
+takes under a second.
 
 Run on the questions this project had answered with studies built by hand, it
 gives the same answers (gaps are a year, against the rest, to October 2026):
@@ -1151,7 +1226,8 @@ call runs here, on the server, and only reads:
 |---|---|
 | `describe_tables`, `run_sql` | Look up columns; run one SELECT on the sandboxed lake (row cap, 30 s limit) |
 | `list_strategies`, `screen`, `backtest`, `list_backtests` | The research code; backtests are saved like any other run |
-| `list_measures`, `study`, `findings` | The [observatory](#observatory): what followed when stocks met a condition, and the findings recorded. A study is counted as a look |
+| `market` | The [observatory](#observatory)'s gauges: every reading against its own history, what is furthest from normal, and what followed readings like today's |
+| `list_measures`, `study`, `findings` | What followed when stocks met a condition, and the findings recorded. A study is counted as a look |
 | `holdings`, `portfolio_risk`, `trade_list` | The portfolio code; a trade list is a calculation, never saved or traded |
 
 Each answer shows the SQL and tables behind it, the conversation's cost so far
@@ -1202,9 +1278,10 @@ updated in place whenever its instructions or tools change in
 | `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel, scheduled favourites |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel and gauges, scheduled favourites |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
+| `cg market` / `show NAME [--sector S]` / `list` | Gauges of what is changing, each against its own history; what followed readings like today's |
 | `cg study run "CONDITION"` / `measures` / `refresh` | What followed when stocks met a condition, against those that didn't |
 | `cg findings` / `show NAME` / `looks` / `drop NAME` | The findings recorded, and how each has done since it was found |
 | `cg strategies` | List strategies and their parameters |
