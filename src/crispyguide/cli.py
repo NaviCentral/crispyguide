@@ -677,6 +677,10 @@ def cmd_filings(settings, args) -> int:
               + f": {built['reports']:,} reports, {built['compared']:,} with a previous year "
               f"to compare, {built['new']:,} newly said risk passages; in "
               f"{trends.folder(settings.data_dir)}")
+        if built.get("unreadable"):
+            print(f"{built['unreadable']:,} reports couldn't be read and are left out:")
+            for line in built["problems"][:10]:
+                print("  " + line)
         return 0
     if args.action == "status":
         held = corpus.index(root)

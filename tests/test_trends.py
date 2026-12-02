@@ -87,6 +87,67 @@ def test_the_index_keeps_each_reports_text_and_what_is_newly_said(made):
     assert trends.compared_by_year(tmp).to_dict() == {2021: 10, 2022: 10, 2023: 10}
 
 
+def test_reports_that_cannot_be_read_are_counted_and_too_many_is_an_error(
+        made, tmp_path, monkeypatch):
+    _, root, _, _, _ = made
+    real, tried = corpus.parts, []
+
+    def flaky(root, cik, accession):
+        tried.append(accession)
+        if cik == 1003 and tried.count(accession) < 3:
+            raise TimeoutError("no answer from the NAS")  # twice, then it answers
+        if cik >= 1004:
+            raise OSError("gone")
+        return real(root, cik, accession)
+
+    monkeypatch.setattr(corpus, "parts", flaky)
+    monkeypatch.setattr(trends, "RETRIES", (0, 0))
+    monkeypatch.setattr(trends, "GIVE_UP_AFTER", 100)
+    # Six of ten companies can never be read: no index is kept.
+    with pytest.raises(ValueError, match="24 of 40 reports couldn't be read, so no index"):
+        trends.build(root, tmp_path, workers=1)
+    assert trends.meta(tmp_path) is None
+    with pytest.raises(ValueError, match="haven't been indexed"):
+        trends.phrase(tmp_path, "tariff")
+    # Allowed to, it keeps what it could read and says what it left out.
+    monkeypatch.setattr(trends, "MAX_UNREADABLE", 0.7)
+    built = trends.build(root, tmp_path, workers=1)
+    assert (built["reports"], built["unreadable"]) == (16, 24)
+    assert built["problems"][0].startswith("S04 0000001004-19-000001: OSError: gone")
+    assert trends.meta(tmp_path)["unreadable"] == 24
+    assert trends.phrase(tmp_path, "tariff duty").companies == 4  # S03 was read on a retry
+
+
+def test_a_build_cut_short_by_the_nas_says_so_and_carries_on_when_run_again(
+        made, tmp_path, monkeypatch):
+    _, root, _, _, _ = made
+    real, state = corpus.parts, {"down": True, "read": 0}
+
+    def parts(root, cik, accession):
+        if state["down"] and cik >= 1005:
+            raise OSError("Socket is not connected")
+        state["read"] += 1
+        return real(root, cik, accession)
+
+    monkeypatch.setattr(corpus, "parts", parts)
+    monkeypatch.setattr(trends, "RETRIES", ())
+    monkeypatch.setattr(trends, "GIVE_UP_AFTER", 3)
+    with pytest.raises(ValueError, match="the NAS stopped answering: 5 of 32 parts"):
+        trends.build(root, tmp_path, workers=1)
+    assert trends.meta(tmp_path) is None and state["read"] == 20  # five companies were read
+    done = sorted(p.name for p in (tmp_path / "filings" / "done").glob("*.json"))
+    assert len(done) == 32 - 5  # the parts that finished, the empty ones included
+    # The NAS is back: only the parts given up on are read again.
+    state.update(down=False, read=0)
+    built = trends.build(root, tmp_path, workers=1)
+    assert (built["reports"], built["unreadable"], state["read"]) == (40, 0, 20)
+    assert trends.phrase(tmp_path, "tariff duty").companies == 8
+    # --force forgets what was done.
+    state["read"] = 0
+    assert trends.build(root, tmp_path, workers=1, force=True)["reports"] == 40
+    assert state["read"] == 40
+
+
 def test_a_phrase_is_followed_by_year_sector_and_company(made):
     tmp, _, data, _, _ = made
     found = trends.phrase(tmp, "Tariff  duty")

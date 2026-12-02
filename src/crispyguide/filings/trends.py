@@ -51,7 +51,11 @@ from .embed import CLOSE, MAX_PASSAGES
 log = logging.getLogger(__name__)
 
 SHARDS = 32  # files the corpus is spread over, so that searching uses every core
-BUILD = 1  # raise when what is kept changes
+BUILD = 2  # raise when what is kept changes
+WORKERS = 4  # the NAS serves small files no faster to more, and drops reads when pressed
+RETRIES = (2, 10, 30)  # seconds to wait before reading a report again
+MAX_UNREADABLE = 0.01  # more of the reports than this unreadable: the index isn't kept
+GIVE_UP_AFTER = 5  # unreadable reports in a row: the NAS has gone, not the reports
 THEMES = 300  # groups the newly added passages are sorted into
 ITERATIONS = 30
 SAMPLE = 400  # passages nearest a theme's centre that its name is drawn from
@@ -94,17 +98,47 @@ def tidy(passage: str) -> str:
 # ---------------------------------------------------------------- building
 
 
+def _read(root: Path, cik: int, accession: str) -> dict:
+    """A report's sections, tried again when the NAS doesn't answer."""
+    import time
+
+    for wait in (*RETRIES, None):
+        try:
+            return corpus.parts(root, cik, accession)
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _shard(job) -> dict:
-    """One shard of companies: their sections to text/, their newly said passages to new/."""
-    root, out, shard, companies = Path(job[0]), Path(job[1]), job[2], job[3]
-    sections, fresh, vectors = [], [], []
+    """One shard of companies: their sections to text/, their newly said passages to new/.
+    A shard already done from the same state of the corpus is not done again, so a
+    build that was cut short picks up where it stopped."""
+    root, out, shard, companies, stamp = Path(job[0]), Path(job[1]), job[2], job[3], job[4]
+    name = f"shard-{shard:02d}"
+    marker = out / "done" / f"{name}.json"
+    try:
+        held = json.loads(marker.read_text())
+        if held.get("stamp") == stamp:
+            return held["result"]
+    except (OSError, ValueError):
+        pass
+    sections, fresh, vectors, unreadable, in_a_row = [], [], [], [], 0
     for reports in companies:
         before, before_period = None, None
         for r in reports:  # oldest first
             try:
-                parts = corpus.parts(root, r["cik"], r["accession"])
-            except Exception:  # an unreadable report says nothing, and nor can the next
+                parts = _read(root, r["cik"], r["accession"])
+                in_a_row = 0
+            except Exception as exc:  # it says nothing, and nor can the next: but say so
+                unreadable.append(f"{r['ticker']} {r['accession']}: {type(exc).__name__}: "
+                                  f"{str(exc)[:120]}")
                 before = None
+                in_a_row += 1
+                if in_a_row >= GIVE_UP_AFTER:  # nothing is written: the shard isn't done
+                    return {"reports": 0, "compared": 0, "new": 0, "unreadable": unreadable,
+                            "gave_up": True}
                 continue
             row = {"cik": int(r["cik"]), "accession": r["accession"], "ticker": r["ticker"],
                    "filed": r["filed"], "risk": tidy(parts["risk"]), "mdna": tidy(parts["mdna"]),
@@ -134,11 +168,10 @@ def _shard(job) -> dict:
                     vectors.append(now[k])
             sections.append(row)
             before, before_period = now, period
-    for name in ("text", "new"):
-        (out / name).mkdir(parents=True, exist_ok=True)
+    for kind in ("text", "new"):
+        (out / kind).mkdir(parents=True, exist_ok=True)
     # A part with nothing in it is left out (and an old one removed): an empty file has
     # no column types, and the search reads every part as one table.
-    name = f"shard-{shard:02d}"
     if sections:
         columns = ["cik", "accession", "ticker", "filed", "risk", "mdna", "compared"]
         table = pd.DataFrame(sections, columns=columns)
@@ -157,8 +190,12 @@ def _shard(job) -> dict:
     else:
         for kind in ("parquet", "npy"):
             (out / "new" / f"{name}.{kind}").unlink(missing_ok=True)
-    return {"reports": len(sections), "compared": int(sum(r["compared"] for r in sections)),
-            "new": len(fresh)}
+    result = {"reports": len(sections),
+              "compared": int(sum(r["compared"] for r in sections)), "new": len(fresh),
+              "unreadable": unreadable, "gave_up": False}
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"stamp": stamp, "result": result}))
+    return result
 
 
 def _write(table: pd.DataFrame, path: Path) -> None:
@@ -202,23 +239,47 @@ def build(root: Path, data_dir: Path, workers: int | None = None, progress=None,
                 for r in group.itertuples()]
         shards[int(cik) % SHARDS].append(rows)
     out = folder(data_dir)
-    jobs = [(str(root), str(out), shard, companies) for shard, companies in shards.items()]
-    totals, done = Counter(), 0
-    workers = workers or min(8, os.cpu_count() or 1)
+    if force:  # forget the parts done before
+        for old in (out / "done").glob("shard-*.json"):
+            old.unlink()
+    jobs = [(str(root), str(out), shard, companies, stamp)
+            for shard, companies in shards.items()]
+    totals, unreadable, gave_up, done = Counter(), [], 0, 0
+    workers = workers or min(WORKERS, os.cpu_count() or 1)
+    # While it is being rebuilt there is no index: a half-written one must not be read.
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "reports.json").unlink(missing_ok=True)
     if workers == 1:
         results = map(_shard, jobs)
     else:
         pool = ProcessPoolExecutor(max_workers=workers)
         results = pool.map(_shard, jobs)
     for result in results:
+        result = dict(result)
+        unreadable += result.pop("unreadable")
+        gave_up += int(result.pop("gave_up"))
         totals.update(result)
         done += 1
         if progress:
             progress(done, SHARDS)
     if workers != 1:
         pool.shutdown()
+    # A report that can't be read is left out. A few are (a damaged file); many means
+    # the NAS wasn't answering, and an index missing most of the corpus would give
+    # wrong answers that look right. So that is an error, and no index is kept.
+    if gave_up:
+        raise ValueError(
+            f"the NAS stopped answering: {gave_up} of {SHARDS} parts were given up on after "
+            f"{GIVE_UP_AFTER} unreadable reports in a row, so no index was kept. Run it "
+            f"again and it carries on from the parts done. The first: "
+            f"{'; '.join(unreadable[:3])}")
+    if len(unreadable) > MAX_UNREADABLE * len(reports):
+        raise ValueError(
+            f"{len(unreadable):,} of {len(reports):,} reports couldn't be read, so no index "
+            f"was kept. The first: {'; '.join(unreadable[:3])}")
     built = {"stamp": stamp, "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             **{k: int(v) for k, v in totals.items()}}
+             **{k: int(v) for k, v in totals.items()}, "unreadable": len(unreadable),
+             "problems": unreadable[:20]}
     (out / "reports.json").write_text(json.dumps(built, indent=1))
     return {**built, "rebuilt": True}
 
