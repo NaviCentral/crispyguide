@@ -165,6 +165,21 @@ DEFINITIONS = [
                        "that sector's reading, against its own history."}}},
     },
     {
+        "name": "connections",
+        "description": "How stocks are connected, from their prices. With a ticker: the "
+                       "sector it trades like (the market's part taken out), the group it "
+                       "moves with, its closest companies by behaviour, and what it "
+                       "responds to among the market, the 10-year yield, credit spreads, "
+                       "oil, gold and the dollar. With a driver: the stocks that rose and "
+                       "fell most with it. With neither: stocks trading unlike their own "
+                       "sector, those that changed in the past year, the tightest groups, "
+                       "and each sector's responses.",
+        "input_schema": {"type": "object", "properties": {
+            "ticker": {"type": "string"},
+            "driver": {"type": "string", "enum": ["market", "rates", "credit", "oil", "gold",
+                                                  "dollar"]}}},
+    },
+    {
         "name": "report_phrase",
         "description": "How many companies' annual reports (10-K, since 2006, about 8,000 "
                        "companies) use a word or phrase: the share of companies by filing "
@@ -450,6 +465,46 @@ class Toolbox:
             tables.append(("By sector", by))
         return ToolOutput(text, tables)
 
+    def _connections(self, ticker: str | None = None, driver: str | None = None) -> ToolOutput:
+        from ..observatory import links
+
+        held = links.load(self.data, self.data_dir)
+        note = ("effect: the stock's move that went with a typical week's rise in the "
+                "driver, the other drivers held still, over about three years of weeks; "
+                "|t| under 2 can't be told from chance.")
+        if ticker:
+            found = links.one(held, ticker)
+            text = "\n".join([*links.describe(held, ticker), "Closest company (correlation "
+                              "of daily moves, the market's part taken out):",
+                              _csv(found["peers"]), "Responds to (" + note + "):",
+                              _csv(found["responds"])])
+            return ToolOutput(text, [(f"{ticker.upper()}: closest company", found["peers"]),
+                                     (f"{ticker.upper()}: responds to", found["responds"])])
+        if driver:
+            up, down = links.most(held, driver)
+            title = links.DRIVERS[driver][0]
+            return ToolOutput(f"{title} ({links.DRIVERS[driver][1]}). {note}\nRose with it "
+                              f"most:\n{_csv(up)}\nFell with it most:\n{_csv(down)}",
+                              [(f"Rose most with {title.lower()}", up),
+                               (f"Fell most with {title.lower()}", down)])
+        stocks = held.stocks
+        columns = ["ticker", "name", "sector", "like", "like_fit", "own_fit", "like_before"]
+        unlike = stocks[stocks["unlike"]].sort_values("marketcap", ascending=False)[columns]
+        changed = stocks[stocks["changed"]].sort_values("marketcap", ascending=False)[columns]
+        sectors = links.sector_responses(held)
+        text = "\n".join([
+            f"{len(stocks):,} stocks ranked at {held.meta['through']}; past "
+            f"{held.meta['days']} trading days, the market's part taken out.",
+            f"Trading unlike their own sector ({len(unlike)}; the largest 30):",
+            _csv(unlike.head(30)),
+            f"Trading like a different sector from a year ago ({len(changed)}; largest 30):",
+            _csv(changed.head(30)),
+            "Groups that move as one, the tightest first:", _csv(held.groups.head(20)),
+            "Sector responses (" + note + " t in the t_ columns):", _csv(sectors)])
+        return ToolOutput(text, [("Trading unlike their own sector", unlike.head(100)),
+                                 ("Groups that move as one", held.groups),
+                                 ("Sector responses", sectors)])
+
     def _report_phrase(self, phrase: str, section: str = "either") -> ToolOutput:
         from ..filings import trends
 
@@ -654,6 +709,15 @@ class Toolbox:
                 f"five positions {result.largest_five:.0%} of value (beta and volatility cover "
                 f"{result.coverage:.0%} of the portfolio).", "Sector weights:", _csv(sectors)]
         tables = [("Sector weights", sectors)]
+        if result.bets:
+            b = result.bets
+            text.append(f"Separate bets: with the market's part taken out, the "
+                        f"{b['holdings']} holdings behaved like about {b['bets']:.1f} separate "
+                        "bets over the past year. Moving together (residual correlation "
+                        "above 0.5): " + ("; ".join(
+                            f"{', '.join(names)} ({weight:.0%} of the holdings)"
+                            for names, weight in zip(b["together"], b["weight_together"]))
+                            or "none") + ".")
         if len(result.pairs):
             text += ["Most correlated pairs:", _csv(result.pairs)]
             tables.append(("Correlated pairs", result.pairs))

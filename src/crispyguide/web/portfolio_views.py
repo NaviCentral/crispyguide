@@ -395,6 +395,18 @@ def _performance_and_risk(data, data_dir, account, current, key) -> None:
                 f"position size; 0.5 is average. Covers {result.factor_coverage:.0%} of the "
                 "stock holdings."
             )
+    if result.bets:
+        b = result.bets
+        text = (f"**Separate bets.** With the market's part of their moves taken out, these "
+                f"{b['holdings']} holdings have behaved like about **{b['bets']:.1f}** "
+                "separate bets over the past year.")
+        for names, weight in zip(b["together"][:3], b["weight_together"]):
+            text += (f" {', '.join(names[:8])}{' and others' if len(names) > 8 else ''} move "
+                     f"together ({weight:.0%} of the holdings).")
+        st.markdown(text)
+        st.caption("Twenty stocks that all move together are one bet; twenty unrelated ones "
+                   "are close to twenty. Holdings are joined when their moves apart from the "
+                   "market correlate above 0.5.")
     if len(result.pairs):
         st.markdown("Most correlated holdings (past year of daily returns)")
         st.dataframe(result.pairs, hide_index=True, column_config={

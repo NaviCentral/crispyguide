@@ -1,0 +1,153 @@
+"""The Connections tab: which stocks move together, and what each responds to."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pandas as pd
+import streamlit as st
+
+from crispyguide.observatory import links, measures
+from crispyguide.research.data import Dataset
+
+
+def _pct(label: str, help: str | None = None):
+    return st.column_config.NumberColumn(label, format="percent", help=help)
+
+
+def _number(label: str, help: str | None = None):
+    return st.column_config.NumberColumn(label, format="%.2f", help=help)
+
+
+@st.cache_resource(max_entries=2, show_spinner="Working out what moves with what (under a "
+                                               "minute, once a day)…")
+def _links(_data: Dataset, data_dir: str, key: str) -> links.Links:
+    return links.load(_data, Path(data_dir))
+
+
+def connections_tab(settings, data: Dataset) -> None:
+    data_dir = settings.data_dir
+    key = json.dumps(measures.stamp(data), sort_keys=True)
+    if not links.ready(data, data_dir) and not st.session_state.get("links.prepare"):
+        st.info("The connections haven't been worked out from today's data yet. The "
+                "scheduler does it each morning; it takes under a minute.")
+        if st.button("Work them out now", key="links.prepare.button"):
+            st.session_state["links.prepare"] = True
+            st.rerun()
+        return
+    held = _links(data, str(data_dir), key)
+    together, responding = st.tabs(["What moves together", "What responds to what"])
+    with together:
+        _together(held)
+    with responding:
+        _responding(held)
+
+
+def _together(held: links.Links) -> None:
+    stocks, meta = held.stocks, held.meta
+    st.caption(
+        f"The {len(stocks):,} stocks ranked at {meta['through']}, over the past "
+        f"{meta['days']} trading days. The market's part of each stock's daily moves is taken "
+        "out first, so what is compared is how stocks move apart from the market: with their "
+        "sector, with another, or with a handful of others.")
+    ticker = st.text_input("A stock", key="links.ticker", placeholder="XOM",
+                           help="Its sector by behaviour, the group it moves with, its "
+                                "closest company, and what it responds to.")
+    if ticker.strip():
+        try:
+            found = links.one(held, ticker.strip())
+            lines = links.describe(held, ticker.strip())
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.markdown(f"**{lines[0]}**")
+            for line in lines[1:]:
+                st.markdown(line)
+            left, right = st.columns(2)
+            with left:
+                st.markdown("**Closest company**")
+                st.dataframe(found["peers"], hide_index=True, column_config={
+                    "ticker": "Ticker", "name": "Company", "sector": "Sector",
+                    "industry": "Industry", "correlation": _number("Correlation")})
+            with right:
+                st.markdown("**What it responds to**")
+                st.dataframe(
+                    found["responds"].assign(driver=lambda f: f["driver"].map(
+                        lambda d: links.DRIVERS[d][0])),
+                    hide_index=True, column_order=["driver", "effect", "t", "beta"],
+                    column_config={
+                        "driver": "A typical week's rise in",
+                        "effect": _pct("Went with", "The stock's move, the others held still"),
+                        "t": st.column_config.NumberColumn("t", format="%.1f"),
+                        "beta": _number("Beta")})
+
+    unlike = stocks[stocks["unlike"]].sort_values("marketcap", ascending=False)
+    st.markdown(f"**Trading unlike their own sector** ({len(unlike):,})")
+    st.caption(f"Closer to another sector's average move than to their own, by at least "
+               f"{links.MARGIN:.2f} of correlation. Largest companies first.")
+    st.dataframe(unlike, hide_index=True, height=320,
+                 column_order=["ticker", "name", "sector", "like", "like_fit", "own_fit",
+                               "industry"],
+                 column_config={"ticker": "Ticker", "name": "Company", "sector": "Sector",
+                                "like": "Trades like", "like_fit": _number("Correlation"),
+                                "own_fit": _number("With its own"), "industry": "Industry"})
+    changed = stocks[stocks["changed"]].sort_values("marketcap", ascending=False)
+    with st.expander(f"Trading like a different sector from a year ago ({len(changed):,})"):
+        st.dataframe(changed, hide_index=True, height=320,
+                     column_order=["ticker", "name", "sector", "like_before", "like", "like_fit"],
+                     column_config={"ticker": "Ticker", "name": "Company", "sector": "Sector",
+                                    "like_before": "A year ago", "like": "Now",
+                                    "like_fit": _number("Correlation")})
+    st.markdown(f"**Groups that move as one** ({len(held.groups)}, the tightest first)")
+    st.caption("Sorted by behaviour alone, then described by what is in them. A group that "
+               "is mostly one industry is no surprise; one that mixes sectors is a common "
+               "exposure the sector labels don't show.")
+    st.dataframe(held.groups, hide_index=True, height=360,
+                 column_order=["stocks", "sector", "sector_share", "industries", "fit",
+                               "largest"],
+                 column_config={
+                     "stocks": "Stocks", "sector": "Mostly", "sector_share": _pct("Share"),
+                     "industries": st.column_config.Column("Industries", width="medium"),
+                     "fit": _number("Tightness", "The average correlation of its stocks with "
+                                                 "the group's common move"),
+                     "largest": st.column_config.Column("Largest", width="large")})
+
+
+def _responding(held: links.Links) -> None:
+    meta = held.meta
+    typical = meta["typical"]
+    if not typical:
+        st.info("The lake doesn't hold the yields, spreads and funds this needs.")
+        return
+
+    def week(driver: str) -> str:
+        size = typical[driver]
+        return f"{size:.2f} points" if driver in ("rates", "credit") else f"{size:.1%}"
+
+    st.caption(
+        f"Weekly returns over {meta['weeks']} weeks, set against all of these at once: "
+        + "; ".join(f"{links.DRIVERS[d][0].lower()} ({links.DRIVERS[d][1]}; a typical week "
+                    f"is {week(d)})" for d in typical)
+        + ". Each figure is the move that went with a typical week's rise in one, the others "
+        "held still. It describes the past three years, and it can change.")
+    table = links.sector_responses(held)
+    order = [d for d in links.DRIVERS if d in table.columns]
+    shown = table[["sector"]].copy()
+    for d in order:
+        shown[d] = table[d].where(table[f"t_{d}"].abs() >= 2)
+    st.markdown("**Sectors**: blank where the link can't be told from chance")
+    st.dataframe(shown, hide_index=True, column_config={
+        "sector": "Sector", **{d: _pct(links.DRIVERS[d][0]) for d in order}})
+    driver = st.selectbox("Stocks that respond most to", order, key="links.driver",
+                          format_func=lambda d: links.DRIVERS[d][0])
+    up, down = links.most(held, driver)
+    left, right = st.columns(2)
+    config = {"ticker": "Ticker", "name": "Company", "sector": "Sector",
+              "effect": _pct("Went with"), "t": st.column_config.NumberColumn("t", format="%.1f")}
+    with left:
+        st.markdown("**Rose with it most**")
+        st.dataframe(up, hide_index=True, column_config=config)
+    with right:
+        st.markdown("**Fell with it most**")
+        st.dataframe(down, hide_index=True, column_config=config)

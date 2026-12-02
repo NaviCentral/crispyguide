@@ -170,14 +170,14 @@ def cmd_schedule(settings, args) -> int:
             track.run(settings)
         except Exception:
             log.exception("forward tracking crashed; the month can still be recorded tomorrow")
-        # Have the observatory's panel of measures and its gauges ready for the day.
+        # Have the observatory's panel, gauges and connections ready for the day.
         try:
-            from .observatory import gauges
+            from . import observatory
 
-            gauges.run(settings)
+            observatory.daily(settings)
         except Exception:
-            log.exception("the observatory's panel and gauges weren't rebuilt; they will "
-                          "be when first asked for")
+            log.exception("the observatory's panel, gauges and connections weren't all "
+                          "rebuilt; they will be when first asked for")
         # Then the favourites due today, against fresh data and holdings.
         try:
             from .ask import schedule
@@ -975,6 +975,69 @@ def cmd_market(settings, args) -> int:
 
 
 @_research_command
+def cmd_links(settings, args) -> int:
+    import textwrap
+
+    from .observatory import links
+    from .research.data import Dataset
+
+    held = links.load(Dataset(settings.lake, memoize=True), settings.data_dir)
+    meta = held.meta
+    if args.action == "show":
+        if not args.name:
+            raise ValueError("which stock? cg links show TICKER")
+        for line in links.describe(held, args.name):
+            print(textwrap.fill(line, 96))
+            print()
+        found = links.one(held, args.name)
+        print(f"{'closest company':<44}{'sector':<24}{'correlation':>12}")
+        for r in found["peers"].itertuples():
+            print(f"{(r.ticker + ' ' + str(r.name))[:43]:<44}{str(r.sector)[:23]:<24}"
+                  f"{r.correlation:>12.2f}")
+        return 0
+    if args.action == "driver":
+        if not args.name:
+            raise ValueError("which? cg links driver " + " | ".join(links.DRIVERS))
+        up, down = links.most(held, args.name)
+        for label, rows in (("Rose with it most", up), ("Fell with it most", down)):
+            print(f"\n{label}: a typical week's rise in {links.DRIVERS[args.name][0].lower()} "
+                  "went with")
+            for r in rows.itertuples():
+                print(f"  {r.ticker:<7}{str(r.name)[:34]:<35}{str(r.sector)[:22]:<23}"
+                      f"{r.effect:>+8.1%}  (t {r.t:.1f})")
+        return 0
+    stocks = held.stocks
+    print(f"Connections among the {len(stocks):,} stocks ranked at {meta['through']}: the past "
+          f"{meta['days']} trading days, the market's part taken out.")
+    unlike = stocks[stocks["unlike"]].sort_values("marketcap", ascending=False)
+    print(f"\nTrading unlike their own sector ({len(unlike):,}; the largest):")
+    for r in unlike.head(args.top).itertuples():
+        print(f"  {r.ticker:<7}{str(r.name)[:30]:<31}{str(r.sector)[:20]:<21}trades like "
+              f"{r.like} ({r.like_fit:.2f} against {_cell(r.own_fit, '.2f')})")
+    changed = stocks[stocks["changed"]].sort_values("marketcap", ascending=False)
+    print(f"\nTrading like a different sector from a year ago ({len(changed):,}; the largest):")
+    for r in changed.head(args.top).itertuples():
+        print(f"  {r.ticker:<7}{str(r.name)[:30]:<31}{r.like_before} then, {r.like} now")
+    print(f"\nGroups that move as one (the tightest of {len(held.groups)}):")
+    for r in held.groups.head(args.top).itertuples():
+        print(f"  {r.stocks:>4} stocks, {r.sector_share:.0%} {r.sector}: {r.industries}. "
+              f"{r.largest}")
+    table = links.sector_responses(held)
+    order = [d for d in links.DRIVERS if d in table.columns]
+    if order:
+        print(f"\nWhat went with a typical week's rise in each, over {meta['weeks']} weeks "
+              "(blank: not told from chance):")
+        print(f"  {'':<24}" + "".join(f"{links.DRIVERS[d][0][:13]:>15}" for d in order))
+        for r in table.to_dict("records"):
+            cells = "".join(
+                f"{(format(r[d], '+.1%') if abs(r['t_' + d]) >= 2 else ''):>15}" for d in order)
+            print(f"  {r['sector'][:23]:<24}{cells}")
+    print("\n`cg links show TICKER` gives one stock; `cg links driver oil` the stocks that "
+          "respond most.")
+    return 0
+
+
+@_research_command
 def cmd_findings(settings, args) -> int:
     import textwrap
 
@@ -1423,6 +1486,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name", nargs="?")
     p.add_argument("--limit", type=int, default=30, help="with looks: how many (default 30)")
     p.set_defaults(fn=cmd_findings)
+
+    p = sub.add_parser("links", help="which stocks move together, and what each responds to "
+                                     "among rates, credit, oil, gold and the dollar")
+    p.add_argument("action", choices=("now", "show", "driver"), nargs="?", default="now",
+                   help="now: the overview. show TICKER: one stock. driver NAME: the stocks "
+                        "that respond most to market, rates, credit, oil, gold or dollar")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--top", type=int, default=12, help="rows in each list (default 12)")
+    p.set_defaults(fn=cmd_links)
 
     p = sub.add_parser("market", help="gauges of what is changing, each against its own "
                                       "history, and what is furthest from normal")

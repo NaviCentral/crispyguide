@@ -29,6 +29,7 @@ class Risk:
     factors: pd.DataFrame  # each held stock's factor percentiles
     tilts: pd.Series  # value-weighted average percentile; 0.5 is neutral
     factor_coverage: float  # share of stock holdings with factor scores
+    bets: dict | None = None  # how many separate bets the holdings amount to (links.bets)
 
 
 def risk(data: Dataset, holdings: Holdings) -> Risk:
@@ -61,8 +62,11 @@ def risk(data: Dataset, holdings: Holdings) -> Risk:
                  .rename_axis(["a", "b"]).rename("correlation").reset_index())
 
     factors, tilts, factor_coverage = _factor_tilts(data, holdings, table)
+    from ..observatory import links
+
+    bets = links.bets(data, weights[covered], holdings.as_of) if len(covered) >= 2 else None
     return Risk(sectors, float(largest), beta, volatility, coverage, betas, pairs, factors,
-                tilts, factor_coverage)
+                tilts, factor_coverage, bets)
 
 
 def _factor_tilts(data: Dataset, holdings: Holdings, table: pd.DataFrame):

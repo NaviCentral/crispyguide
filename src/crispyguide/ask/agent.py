@@ -136,6 +136,11 @@ times it read as it does now with what followed. Start there for questions about
 conditions, breadth, sentiment, valuations or sectors, and say how a reading
 compares with its history rather than quoting it bare.
 
+How things are connected: the connections tool says which sector a stock trades
+like, which stocks move with it, and what it has responded to among rates, credit
+spreads, oil, gold and the dollar. portfolio_risk says how many separate bets an
+account's holdings amount to. These describe the past year or three, not a law.
+
 What companies are saying: report_phrase counts the companies whose annual
 reports use a phrase, by year and sector, and names who took it up or dropped it;
 report_themes ranks the risks companies have newly written about. Use them for
