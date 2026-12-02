@@ -88,8 +88,8 @@ def to_returns(prices: pd.DataFrame) -> pd.DataFrame:
 
 
 def rebalance_dates(calendar: pd.DatetimeIndex, frequency: str) -> pd.DatetimeIndex:
-    """The last trading day of each month or week in the calendar."""
-    periods = {"monthly": "M", "weekly": "W"}
+    """The last trading day of each month, quarter or week in the calendar."""
+    periods = {"monthly": "M", "quarterly": "Q", "weekly": "W"}
     if frequency not in periods:
         raise ValueError(f"rebalance must be one of {', '.join(periods)}, not {frequency!r}")
     last = pd.Series(calendar, index=calendar).groupby(calendar.to_period(periods[frequency])).max()

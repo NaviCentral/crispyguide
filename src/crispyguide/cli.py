@@ -626,14 +626,11 @@ def cmd_filings(settings, args) -> int:
     return 0
 
 
-def _print_ml_report(report: dict) -> None:
-    print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
-          f"({report['device']}), data through {report['data_through']}: "
-          f"{report['months']} month ends, {report['months_with_returns']} with returns")
-    print(f"\n{'':<36}{'months':>7}{'mean IC':>9}{'t-stat':>8}{'IC > 0':>8}"
+def _print_ml_scores(report: dict, key: str) -> None:
+    print(f"{'':<36}{'months':>7}{'mean IC':>9}{'t-stat':>8}{'IC > 0':>8}"
           f"{'best-worst':>12}{'best-avg':>10}")
-    for name, m in report["models"].items():
-        e = m["evaluation"]
+    for m in report["models"].values():
+        e = m.get(key) or {}
         if not e.get("months"):
             print(f"{m['title']:<36}{0:>7}")
             continue
@@ -641,18 +638,57 @@ def _print_ml_report(report: dict) -> None:
         print(f"{m['title']:<36}{e['months']:>7}{e['mean_ic']:>9.3f}{t:>8}"
               f"{e['months_ic_positive']:>8.0%}{e['top_minus_bottom_a_year']:>12.1%}"
               f"{e['top_minus_average_a_year']:>10.1%}")
+
+
+def _print_ml_ablation(group: str, a: dict) -> None:
+    t = "" if a["gain_t"] is None else f", t {a['gain_t']:.1f}"
+    verb = "add" if a.get("used", True) else "would add (on trial: the models don't use them)"
+    months = a.get("horizon_months", 1)
+    over = "" if months == 1 else f" ranking {months}-month returns"
+    print(f"\nWhat the {group} signals {verb} to {a['model']}{over}, {a['months']} months from "
+          f"{a['from']}: mean IC {a['ic_with']:.3f} with them, {a['ic_without']:.3f} "
+          f"without (gain {a['ic_gain']:+.4f}{t}); best-worst fifth "
+          f"{a['spread_with']:.1%} against {a['spread_without']:.1%} a year.")
+
+
+def _print_ml_report(report: dict) -> None:
+    from .ml.train import SLOW, SLOW_EVALUATION
+
+    print(f"trained {report['trained_at'][:16].replace('T', ' ')} UTC on {report['host']} "
+          f"({report['device']}), data through {report['data_through']}: "
+          f"{report['months']} month ends, {report['months_with_returns']} with returns\n")
+    _print_ml_scores(report, "evaluation")
     first = next(iter(report["models"].values()))["evaluation"]
     if first.get("months"):
         print(f"\nOut of sample, {first['first']} to {first['last']}. IC: rank correlation of "
               "score with the next month's return.\nbest-worst and best-avg: the best-scored "
               "fifth's return less the worst fifth's, and less the average stock's, a year.")
+    if any((m.get(SLOW_EVALUATION) or {}).get("months") for m in report["models"].values()):
+        print(f"\nThe same scores against the return over the next {SLOW} months "
+              "(t-statistics allow for the months each return shares with the next):")
+        _print_ml_scores(report, SLOW_EVALUATION)
+    for m in report["models"].values():
+        a = m.get("against")
+        if not a:
+            continue
+
+        def versus(c):
+            t = "" if c["gain_t"] is None else f" (t of the difference {c['gain_t']:.1f})"
+            return f"mean IC {c['ic_with']:.3f} against {c['ic_without']:.3f}{t}"
+
+        def over(months):
+            return ("the next month's return" if months == 1
+                    else f"the next {months} months' returns")
+
+        parts = [f"Ranking {over(months)}, {a[f'{months}m']['months']} months: "
+                 f"{versus(a[f'{months}m'])}." for months in (1, SLOW) if f"{months}m" in a]
+        print(f"\n{m['title']} against {report['models'][a['model']]['title']}, on the "
+              f"months both ranked. {' '.join(parts)}")
     for group, a in report.get("ablations", {}).items():
-        t = "" if a["gain_t"] is None else f", t {a['gain_t']:.1f}"
-        verb = "add" if a.get("used", True) else "would add (on trial: the models don't use them)"
-        print(f"\nWhat the {group} signals {verb} to {a['model']}, {a['months']} months from "
-              f"{a['from']}: mean IC {a['ic_with']:.3f} with them, {a['ic_without']:.3f} "
-              f"without (gain {a['ic_gain']:+.4f}{t}); best-worst fifth "
-              f"{a['spread_with']:.1%} against {a['spread_without']:.1%} a year.")
+        _print_ml_ablation(group, a)
+    for m in report["models"].values():
+        for group, a in (m.get("ablations") or {}).items():
+            _print_ml_ablation(group, a)
     for name, m in report["models"].items():
         if m.get("importance"):
             top = ", ".join(f"{k} {v:+.3f}" if name == "ridge" else f"{k} {v:.0%}"

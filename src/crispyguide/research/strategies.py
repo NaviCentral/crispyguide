@@ -192,7 +192,7 @@ class StockFactorParams:
         "A veto: drop any stock this trained model ranks in its worst fifth before picking. "
         "The models are better at spotting stocks to avoid than at picking winners. "
         "Backtests then start when the model's predictions do.",
-        choices=("none", "xgb", "ridge"),
+        choices=("none", "xgb", "ridge", "xgb_3m"),
     )
     max_sector: float = max_sector_param()
     weighting: str = weighting_param()
@@ -571,7 +571,7 @@ class EtfRotation:
 
 # ---------------------------------------------------------------- model-ranked stocks
 
-ML_MODELS = ("xgb", "ridge")
+ML_MODELS = ("xgb", "ridge", "xgb_3m")
 
 
 @dataclass(frozen=True)
@@ -579,7 +579,8 @@ class MlStockParams:
     model: str = param(
         "xgb",
         "Which trained model ranks the stocks. xgb: gradient-boosted trees. ridge: a linear "
-        "model, the baseline the trees have to beat.",
+        "model, the baseline the trees have to beat. xgb_3m: the same trees taught to rank "
+        "returns over three months, not one: a ranking that changes more slowly.",
         choices=ML_MODELS,
     )
     top_n: int = param(20, "Number of stocks held.")
@@ -589,8 +590,10 @@ class MlStockParams:
         "the top. Cuts turnover; set it equal to top_n to turn it off.",
     )
     rebalance: str = param(
-        "monthly", "The models learn monthly holding periods, so only monthly.",
-        choices=("monthly",),
+        "monthly",
+        "How often to rebalance. Quarterly goes with model=xgb_3m, which ranks returns over "
+        "three months.",
+        choices=("monthly", "quarterly"),
     )
     cost_bps: float = param(
         10.0, "Trading cost per side in basis points of the amount traded (spread and slippage)."
@@ -607,7 +610,8 @@ class MlStocks:
     description = (
         "US common stocks ranked by a model trained on 21 factors (momentum, reversal, "
         "volatility, beta, size, liquidity, value, quality and growth) to predict the next "
-        "month's return, holding the top N equally weighted. The universe is stock-factors' "
+        "month's return (or the next three months', with model=xgb_3m), holding the top N "
+        "equally weighted. The universe is stock-factors' "
         "default one. Backtests replay predictions made walk-forward, each by a model "
         "trained only on months already complete, so they start once two years of history "
         "were available to learn from."

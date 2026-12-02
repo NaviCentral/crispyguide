@@ -4,6 +4,7 @@ Every feature uses prices up to the date and fundamentals filed by it (the same
 point-in-time snapshot the stock-factors strategy uses). The label is the return
 a monthly rebalance would earn: from the trade after one signal date to the trade
 after the next, with a delisted stock held as cash, exactly as the backtester does.
+A slower model learns from the return over three such months instead.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from ..research.strategies import MONTH, SECTORS
 
 YEAR = 12 * MONTH
 WARMUP = YEAR  # a year of prices before the first date with features
+SLOW_MONTHS = 3  # the longer holding period a model can be trained on
 FEATURES = {
     # Price
     "mom_12_1": "Return over the past 12 months, skipping the latest month",
@@ -266,23 +268,29 @@ def matrix(frame: pd.DataFrame, sector: bool = False, names=None) -> pd.DataFram
     return x
 
 
-def target(frame: pd.DataFrame) -> pd.Series:
+def label(months: int = 1) -> str:
+    """The column holding the return over the next `months` holding periods."""
+    return "forward_return" if months == 1 else f"forward_return_{months}m"
+
+
+def target(frame: pd.DataFrame, months: int = 1) -> pd.Series:
     """What the models predict: the forward return's percentile rank that month, centred."""
-    return frame.groupby("date")["forward_return"].rank(pct=True) - 0.5
+    return frame.groupby("date")[label(months)].rank(pct=True) - 0.5
 
 
-def forward_returns(data: Dataset, dates) -> tuple[pd.DataFrame, dict]:
-    """Each stock's return over the holding period that follows each signal date.
+def forward_returns(data: Dataset, dates, months: int = 1) -> tuple[pd.DataFrame, dict]:
+    """Each stock's return over the holding period that follows each signal date,
+    or over the next `months` of them.
 
     Returns a long frame (date, ticker, forward_return) and, for each date, the
     day the label is complete: a model may only learn from it on or after that day.
-    The last date has no next one, so no label.
+    The last `months` dates have no period that long after them, so no label.
     """
     calendar = data.calendar
     growth = (1 + to_returns(data.stock_prices())).cumprod()
     dates = sorted(pd.Timestamp(d) for d in dates)
     frames, known_on = [], {}
-    for date, following in zip(dates, dates[1:]):
+    for date, following in zip(dates, dates[months:]):
         start = calendar.get_loc(date) + TRADE_LAG
         end = calendar.get_loc(following) + TRADE_LAG
         if end >= len(calendar):

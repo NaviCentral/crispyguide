@@ -3,7 +3,8 @@
 Both learn from features.matrix() (each feature's percentile rank that month) to
 predict features.target() (the forward return's percentile rank). Settings are
 fixed and deliberately conservative, not tuned: with a few years of months,
-tuning would mostly fit noise.
+tuning would mostly fit noise. A third model is the same trees taught to rank
+the return over the next three months, not one.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ class Ridge:
     name = "ridge"
     title = "Linear (ridge regression)"
     file = "ridge.json"
+    horizon = 1  # months of return it learns to rank
     strength = 0.05  # the penalty, as a fraction of each feature's own variance
 
     def __init__(self, coef: dict[str, float] | None = None, intercept: float = 0.0):
@@ -64,6 +66,7 @@ class Trees:
     name = "xgb"
     title = "Gradient-boosted trees (XGBoost)"
     file = "xgb.json"
+    horizon = 1
     rounds = 300
     params = {
         "objective": "reg:squarederror",
@@ -122,17 +125,27 @@ class Trees:
         return cls(device, booster)
 
 
-MODELS = {cls.name: cls for cls in (Trees, Ridge)}
+class SlowTrees(Trees):
+    """The same trees, taught to rank the return over the next three months. A
+    holding period of weeks to months is closer to that than to one month, and
+    a ranking that changes less from month to month needs fewer trades."""
+
+    name = "xgb_3m"
+    title = "Trees, three-month returns"
+    horizon = 3
+
+
+MODELS = {cls.name: cls for cls in (Trees, Ridge, SlowTrees)}
 
 
 def make(name: str, device: str = "cpu"):
     if name not in MODELS:
         raise ValueError(f"unknown model {name!r}; known: {', '.join(MODELS)}")
-    return MODELS[name](device) if name == Trees.name else MODELS[name]()
+    return MODELS[name](device) if uses_sector(name) else MODELS[name]()
 
 
 def uses_sector(name: str) -> bool:
-    return name == Trees.name
+    return issubclass(MODELS[name], Trees)
 
 
 def replace_folder(new: Path, final: Path) -> None:

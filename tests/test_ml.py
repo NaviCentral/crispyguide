@@ -211,3 +211,94 @@ def test_the_command_line_trains_and_reports(tmp_path, monkeypatch, capsys):
     for title in ("Gradient-boosted trees", "Linear (ridge regression)", "Stock-factors score"):
         assert title in out
     assert cli.main(["ml", "train", "--device", "cpu", "--min-train-months", "50"]) == 2
+
+
+def test_slow_labels_span_three_holding_periods(tmp_path):
+    data = build_lake(tmp_path / "lake")
+    dates = signals(data)
+    labels, known_on = features.forward_returns(data, dates, months=3)
+    calendar, prices = data.calendar, data.stock_prices()
+    start = calendar[calendar.get_loc(dates[0]) + 1]
+    end = calendar[calendar.get_loc(dates[3]) + 1]  # the trade three rebalances on
+    got = labels[labels["date"] == dates[0]].set_index("ticker")["forward_return"]
+    assert got["S03"] == pytest.approx(prices.loc[end, "S03"] / prices.loc[start, "S03"] - 1)
+    assert known_on[dates[0]] == end
+    assert not set(dates[-3:]) & set(known_on)  # no three months after them yet
+    assert features.label(1) == "forward_return" and features.label(3) == "forward_return_3m"
+
+
+def test_the_slow_model_leaves_out_returns_still_running(tmp_path):
+    pytest.importorskip("xgboost")
+    data = build_lake(tmp_path / "lake")
+    dates = signals(data)
+    frame = features.build(data, dates)
+    labels, known_on = features.forward_returns(data, dates, months=3)
+    frame = frame.merge(labels.rename(columns={"forward_return": features.label(3)}),
+                        on=["date", "ticker"], how="left")
+    wf = train.walk_forward(frame, known_on, "xgb_3m", min_train_months=2)
+    assert len(wf.windows) >= 2 and wf.windows["months"].iloc[0] == 2
+    for w in wf.windows.itertuples():
+        assert w.label_through <= w.date  # every return learned from had finished
+        assert w.last <= dates[dates.index(w.date) - 4]  # so the three months before don't count
+
+
+def test_the_slow_model_is_scored_on_both_horizons_and_against_the_first(
+        tmp_path, capsys, monkeypatch):
+    pytest.importorskip("xgboost")
+    from crispyguide import cli
+    from crispyguide.ml import models
+
+    # Two months stand in for three: the synthetic lake has nine month ends, too few
+    # for returns over three months to be scored more than once.
+    monkeypatch.setattr(models.SlowTrees, "horizon", 2)
+    monkeypatch.setattr(train, "SLOW", 2)
+    monkeypatch.setattr(train, "HORIZONS", (1, 2))
+    monkeypatch.setattr(train, "SLOW_EVALUATION", "evaluation_2m")
+    data = build_lake(tmp_path / "lake")
+    report = train.train(data, tmp_path, min_train_months=1, model_names=("xgb", "xgb_3m"),
+                         log=quiet, ablate=("filings",))
+    fast, slow = report["models"]["xgb"], report["models"]["xgb_3m"]
+    assert (fast["horizon_months"], slow["horizon_months"]) == (1, 2)
+    for model in (fast, slow, report["models"]["stock-factors"]):
+        assert model["evaluation"]["horizon_months"] == 1
+        assert model["evaluation_2m"]["horizon_months"] == 2
+    # It starts later (two months of returns must finish, not one) and is compared
+    # with the first model on the months both ranked, against each kind of return.
+    assert predict.meta(data, "xgb_3m")["first_prediction"] > \
+        predict.meta(data, "xgb")["first_prediction"]
+    against = slow["against"]
+    assert against["model"] == "xgb"
+    for key, months in (("1m", 1), ("2m", 2)):
+        compared = against[key]
+        assert compared["months"] >= 2 and compared["horizon_months"] == months
+        assert compared["ic_gain"] == pytest.approx(compared["ic_with"] - compared["ic_without"])
+    # Each is retrained with the signals on trial, against its own kind of return.
+    assert report["ablations"]["filings"]["horizon_months"] == 1
+    assert slow["ablations"]["filings"]["horizon_months"] == 2
+    assert slow["ablations"]["filings"]["model"] == "xgb_3m"
+
+    cli._print_ml_report(report)
+    out = capsys.readouterr().out
+    assert "Trees, three-month returns against Gradient-boosted trees" in out
+    assert "Ranking the next 2 months' returns" in out
+    assert "to xgb_3m ranking 2-month returns" in out
+    assert "The same scores against the return over the next 2 months" in out
+
+    strategy = strategies.make("ml-stocks", {"model": "xgb_3m", "top_n": "5", "keep_rank": "10",
+                                             "rebalance": "quarterly"})
+    result = backtest.run(strategy, data)
+    quarter_ends = set(rebalance_dates(data.calendar, "quarterly"))
+    assert set(result.rebalances["signal_date"]) <= quarter_ends
+    assert "three-month" in strategy.status(data)
+    veto = strategies.make("stock-factors", {"avoid_model": "xgb_3m", "top_n": "5",
+                                             "keep_rank": "10"})
+    assert len(backtest.screen(veto, data)[2]) == 5
+
+
+def test_overlapping_returns_widen_the_error(tmp_path):
+    steady = pd.Series([0.02, 0.03, 0.01, 0.04, 0.02, 0.03, 0.01, 0.04])
+    assert train.t_stat(steady) == pytest.approx(
+        steady.mean() / steady.std() * len(steady) ** 0.5)
+    runs = pd.Series([0.05, 0.05, 0.05, 0.05, -0.01, -0.01, -0.01, -0.01])
+    assert 0 < train.t_stat(runs, overlap=2) < train.t_stat(runs)
+    assert train.t_stat(pd.Series([0.1])) is None
