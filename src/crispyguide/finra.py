@@ -21,6 +21,7 @@ nothing traded).
 from __future__ import annotations
 
 import calendar
+import csv
 import gzip
 import io
 import logging
@@ -98,11 +99,14 @@ def _get(session, settlement: date) -> bytes | None:
 
 
 def parse(body: bytes, settlement: date) -> pd.DataFrame:
-    """One settlement date's file as rows of SCHEMA. Fields are separated by "|";
-    newer files quote every field and older ones none."""
+    """One settlement date's file as rows of SCHEMA. Fields are separated by "|".
+    Newer files quote every field; older ones quote none, and a quote mark there
+    is part of a name."""
+    quoted = body.lstrip()[:1] == b'"'
     try:
-        raw = pd.read_csv(io.BytesIO(body), sep="|", quotechar='"', dtype=str,
-                          keep_default_na=False, encoding="latin-1")
+        raw = pd.read_csv(io.BytesIO(body), sep="|", dtype=str, keep_default_na=False,
+                          encoding="latin-1", on_bad_lines="skip",
+                          quoting=csv.QUOTE_MINIMAL if quoted else csv.QUOTE_NONE)
     except (pd.errors.ParserError, pd.errors.EmptyDataError, UnicodeDecodeError):
         raise FinraError(f"{name(settlement)} isn't the table FINRA usually publishes") from None
     missing = [c for c in COLUMNS if c not in raw.columns]

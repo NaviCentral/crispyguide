@@ -26,7 +26,9 @@ HEADER = ("accountingYearMonthNumber|symbolCode|issueName|issuerServicesGroupExc
           "changePercent|changePreviousNumber|settlementDate")
 SECURITIES = [("AA", "Alcoa Corporation", "NYSE", 14308061, 3836979, "3.73"),
               ("BRKB", "Berkshire Hathaway Class B", "NYSE", 10578365, 3898791, "2.71"),
-              ("AAALF", "Aareal Bank AG AKT", "OTC", 16788, 0, "999.99")]
+              ("AAALF", "Aareal Bank AG AKT", "OTC", 16788, 0, "999.99"),
+              # As FINRA wrote it in 2018: quote marks in a name, in a file that quotes nothing.
+              ("DOD", '"ELEMENTS ""Dogs of the Dow""', "ARCA", 613, 4445, "1.00")]
 
 
 def published(day: date, quoted: bool = False, scale: int = 1) -> bytes:
@@ -35,7 +37,11 @@ def published(day: date, quoted: bool = False, scale: int = 1) -> bytes:
     for symbol, issue, market, short, volume, cover in SECURITIES:
         lines.append([f"{day:%Y%m%d}", symbol, issue, "A", market, str(short * scale), "1", "",
                       str(volume), cover, "", "1.0", "1", f"{day:%Y-%m-%d}"])
-    wrap = (lambda cell: f'"{cell}"' if cell else "") if quoted else (lambda cell: cell)
+    def wrap(cell):
+        if not quoted:
+            return cell
+        return '"' + cell.replace('"', '""') + '"' if cell else ""
+
     return ("\n".join("|".join(wrap(cell) for cell in line) for line in lines) + "\n").encode()
 
 
@@ -83,6 +89,7 @@ def test_both_layouts_are_read_and_no_trading_means_no_days_to_cover(small_files
     assert row["short_interest"] == 10578365 and row["days_to_cover"] == 2.71
     assert row["settlement"] == day and row["market"] == "NYSE"
     assert pd.isna(old.set_index("symbol").loc["AAALF", "days_to_cover"])  # 999.99
+    assert old.set_index("symbol").loc["DOD", "short_interest"] == 613
     with pytest.raises(finra.FinraError, match="not one whole settlement date"):
         finra.parse(published(day), date(2018, 1, 31))
     with pytest.raises(finra.FinraError, match="layout may have changed"):
@@ -103,7 +110,7 @@ def test_refresh_loads_the_history_then_only_what_is_due(tmp_path, small_files, 
     assert site.asked == [date(2026, 9, 30), date(2026, 10, 15), date(2026, 10, 14),
                           date(2026, 10, 30)]
     meta = store.read_manifest(settings.lake)["tables"]["short_interest"]
-    assert meta["rows"] == 9 and meta["version"] == "2026-10-30" and meta["source"] == "finra"
+    assert meta["rows"] == 12 and meta["version"] == "2026-10-30" and meta["source"] == "finra"
     kept = settings.raw / "finra" / "shrt20261014.csv.gz"
     assert gzip.decompress(kept.read_bytes()) == published(date(2026, 10, 14))
 
@@ -118,7 +125,7 @@ def test_refresh_loads_the_history_then_only_what_is_due(tmp_path, small_files, 
     assert max(finra.held(settings.lake)["settlement"]) == date(2026, 11, 13)
     info, rows = finra.summary(settings.lake, ["brk.b"])
     assert info == {"first": date(2026, 9, 30), "last": date(2026, 11, 13), "dates": 4,
-                    "securities": 3}
+                    "securities": 4}
     assert rows["settlement"].tolist() == [date(2026, 10, 30), date(2026, 11, 13)]
 
 
@@ -224,6 +231,6 @@ def test_the_command_line_shows_what_is_held(tmp_path, monkeypatch, capsys, smal
     capsys.readouterr()
     assert cli.main(["short", "BRK.B", "aa"]) == 0
     out = capsys.readouterr().out
-    assert "2 settlement dates, 2026-10-30 to 2026-11-13; 3 securities on the last" in out
+    assert "2 settlement dates, 2026-10-30 to 2026-11-13; 4 securities on the last" in out
     assert "BRKB   2026-11-13      21,156,730 shares short, 2.7 days to cover" in out
     assert "AA     2026-10-30      14,308,061 shares short" in out
