@@ -1078,11 +1078,7 @@ def cmd_scan(settings, args) -> int:
 
     data_dir = settings.data_dir
     if args.run:
-        summary = scan.run(Dataset(settings.lake, memoize=True), data_dir)
-        held = scan.load(data_dir)
-        new = sum(findings.note_relations(data_dir, kind, table, summary[kind],
-                                          summary["through"])
-                  for kind, table in (("leads", held.leads), ("where", held.where)))
+        summary, new = scan.record(Dataset(settings.lake, memoize=True), data_dir)
         print(f"scanned with data through {summary['through']}; {new} relations are new to "
               "the record\n")
     held = scan.load(data_dir)

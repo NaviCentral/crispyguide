@@ -198,6 +198,9 @@ def _responding(held: links.Links) -> None:
         "held still. It describes the past three years, and it can change.")
     table = links.sector_responses(held)
     order = [d for d in links.DRIVERS if d in table.columns]
+    if not order:
+        st.info("There are too few weeks of prices yet to say what responds to what.")
+        return
     shown = table[["sector"]].copy()
     for d in order:
         shown[d] = table[d].where(table[f"t_{d}"].abs() >= 2)

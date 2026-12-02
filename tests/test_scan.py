@@ -171,6 +171,25 @@ def test_the_scan_runs_on_a_lake_and_is_read_from_every_side(tmp_path, monkeypat
     assert held.leads.empty and held.where.empty and held.shapes.empty  # no model either
     assert held.summary["leads"]["tried"] == 0 and findings.relations(tmp_path).empty
 
+    # The scheduler's step scans once a month: not again until a new month's closes are in.
+    from crispyguide import config, observatory
+
+    assert not scan.due(tmp_path, held.summary["through"])
+    assert scan.due(tmp_path, "2021-09-01") and scan.due(tmp_path / "nowhere", "2021-08-10")
+    ran = []
+    monkeypatch.setattr(scan, "record", lambda data, data_dir: ran.append(1))
+    observatory.daily(config.load())
+    assert ran == [] and (tmp_path / "observatory" / "links.json").exists()
+    (tmp_path / "observatory" / "scan" / "scan.json").unlink()
+    observatory.daily(config.load())
+    assert ran == [1]
+    monkeypatch.undo()
+    monkeypatch.setattr(gauges, "MIN_STOCKS", 5)
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    monkeypatch.setenv("CG_WEB_PASSWORD", "")
+    scan.record(data, tmp_path)
+
     box = Toolbox(data, tmp_path)
     assert "scan" in {d["name"] for d in DEFINITIONS}
     out = box.run("scan", {})

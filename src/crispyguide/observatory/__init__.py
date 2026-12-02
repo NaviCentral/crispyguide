@@ -19,8 +19,11 @@ def daily(settings) -> None:
     """The scheduler's step: the panel, then what is built from it, ready before anyone
     opens a page."""
     from ..research.data import Dataset
-    from . import gauges, links
+    from . import gauges, links, scan
 
     data = Dataset(settings.lake, memoize=True)
     gauges.refresh(data, settings.data_dir)
     links.refresh(data, settings.data_dir)
+    # And once a month, when a new month's closes are in, the machine looks again.
+    if scan.due(settings.data_dir, str(data.calendar[-1].date())):
+        scan.record(data, settings.data_dir)

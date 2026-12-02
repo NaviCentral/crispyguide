@@ -321,6 +321,28 @@ def run(data, data_dir: Path) -> dict:
     return summary
 
 
+def due(data_dir: Path, through: str) -> bool:
+    """Whether a month has begun since the last scan: it is run once a month, so that
+    "passed in the scans since" counts months of new data, not days."""
+    try:
+        last = json.loads((folder(data_dir) / "scan.json").read_text())["through"]
+    except (OSError, ValueError, KeyError):
+        return True
+    return last[:7] < through[:7]
+
+
+def record(data, data_dir: Path) -> tuple[dict, int]:
+    """Scan, and keep what passed in the findings record. Returns the summary and how
+    many relations are new."""
+    from . import findings
+
+    summary = run(data, data_dir)
+    held = load(data_dir)
+    new = sum(findings.note_relations(data_dir, kind, table, summary[kind], summary["through"])
+              for kind, table in (("leads", held.leads), ("where", held.where)))
+    return summary, new
+
+
 @dataclass
 class Scan:
     leads: pd.DataFrame
