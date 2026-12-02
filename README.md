@@ -481,42 +481,79 @@ a row stop the run, so the SEC is never asked thousands of times for nothing.
   risk section into passages, embeds them (all-MiniLM-L6-v2), and matches each
   passage to its closest one in the previous year's report: `risk_new_share` is
   the share of this year's passages with no close match (new risks), and
-  `risk_dropped_share` the share of last year's that disappeared. All 11,777
-  reports take 15 minutes; `cg filings measure` then folds the results in.
+  `risk_dropped_share` the share of last year's that disappeared. The full
+  corpus takes two hours on an RTX 4070 Ti; `cg filings measure` then folds the
+  results in.
 
-What the pilot found (808 companies, 11,777 reports, 200 months from 2010 to
-2026, about 600 companies placed each month; returns are a year, against the
-average of all placed companies):
+What the full corpus found (7,779 companies, 79,362 reports, 66,909 of them with
+a previous year's risk section to compare; 237 months from 2007 to 2026, about
+2,265 companies worth $300M or more placed each month; returns are a year, before
+costs, against the average of all placed companies):
 
-| Measure | Most changed fifth | Least changed fifth | Gap | t |
-|---|---|---|---|---|
-| Risk section, word counts (`risk_cosine`) | -1.6% | +1.8% | 3.4% | 2.4 |
-| Risk section, share of new passages (`risk_new_share`) | -2.1% | +0.8% | 2.9% | 2.0 |
-| Risk section, words in common (`risk_jaccard`) | -1.4% | +0.6% | 2.0% | 1.3 |
-| Risk section, similarity by meaning (`risk_semantic`) | -1.5% | -0.3% | 1.2% | 0.9 |
-| Risk section, share of dropped passages (`risk_dropped_share`) | -0.4% | +0.2% | 0.6% | 0.6 |
-| Whole report, word counts | 0.0% | +0.1% | 0.1% | 0.1 |
-| Management discussion, word counts | +0.5% | -0.7% | -1.2% | -0.7 |
+| Measure | Most changed fifth | Least changed fifth | Gap | t | Gap in the pilot |
+|---|---|---|---|---|---|
+| Whole report, word counts (`sim_cosine`) | -2.6% | +1.8% | 4.3% | 2.9 | 0.1% |
+| Management discussion, word counts (`mdna_cosine`) | -2.6% | +1.2% | 3.8% | 2.5 | -1.2% |
+| Risk section, share of new passages (`risk_new_share`) | -2.7% | +0.7% | 3.4% | 3.0 | 2.9% |
+| Risk section, word counts (`risk_cosine`) | -2.3% | +0.5% | 2.8% | 2.6 | 3.4% |
+| Risk section, similarity by meaning (`risk_semantic`) | -2.2% | +0.2% | 2.3% | 2.1 | 1.2% |
+| Risk section, words in common (`risk_jaccard`) | -2.1% | +0.2% | 2.3% | 2.1 | 2.0% |
+| Risk section, share of dropped passages (`risk_dropped_share`) | -1.4% | +0.1% | 1.5% | 1.3 | 0.6% |
 
-The published finding shows up where the research said it would, in the risk
-section, and in the direction it said: companies that rewrote their risk factors
-or added new ones went on to lag those that left them alone by about 3% a year,
-and two measures built in different ways agree. Changes to the rest of the report, and risks quietly
-dropped, say nothing. It is not proof: seven measures were tried, so the best of
-them needed a t-statistic near 2.7 to be convincing on its own, and these are
-large companies, where the research found the effect weakest. It is enough to
-justify the full corpus (every company the models rank), where the test is the
-one every signal here faces: does it improve the models out of sample.
+The same gap by the companies' market value on the day they were placed
+(`cg filings study --by-size`; t-statistics in brackets; about 1,100, 750 and 400
+companies a month):
+
+| Measure | $300M to $2bn | $2bn to $10bn | Over $10bn |
+|---|---|---|---|
+| Whole report, word counts | 6.4% (2.9) | 2.0% (1.5) | 0.4% (0.3) |
+| Management discussion, word counts | 6.2% (2.8) | 1.2% (0.9) | 0.6% (0.5) |
+| Risk section, share of new passages | 5.7% (3.9) | 1.7% (1.3) | 2.3% (2.0) |
+| Risk section, word counts | 4.7% (3.0) | 1.4% (1.2) | 1.3% (1.0) |
+| Risk section, similarity by meaning | 4.3% (2.7) | 0.7% (0.5) | 1.5% (1.3) |
+| Risk section, words in common | 3.5% (2.3) | 1.8% (1.6) | 0.9% (0.8) |
+| Risk section, share of dropped passages | 3.1% (2.0) | -0.1% (-0.1) | 2.1% (2.0) |
+
+The published finding holds across every company the models could rank. All seven
+measures point the way the research said, and the strongest, the share of new
+risk passages, clears the bar that the best of seven needs (a t-statistic near
+2.7). Three things stand out:
+
+- **It is the heavy rewriters that lag.** The most changed fifth trails the average
+  company by 1.4% to 2.7% a year, while the other four fifths sit within about 1%
+  of it (the one exception: the fifth whose whole report changed least, 1.8%
+  ahead). A report that barely changed is not good news; one that changed a lot
+  is bad news.
+- **It is a smaller-company effect.** Among companies worth $300M to $2bn the gap
+  is 3% to 6% a year. Above $2bn it is mostly indistinguishable from nothing.
+- **What is new matters more than what is gone.** New risk passages are the best
+  single measure; dropped passages are the weakest.
+
+The pilot that came first (S&P 500 members: 11,777 reports, 200 months from 2010)
+found the effect in the risk section only, and nothing in the whole report or the
+management discussion: those are large companies, where the effect is weakest.
 
 **From measurements to the models.** `cg filings measure` also publishes its table
 in the lake as `filing_changes` (one row per report: ticker, filed, the measures),
 so SQL, Ask and the worker's mirror all see it. Research reads it through
 `Dataset.filing_changes(dates)`: each company's latest report filed before the
-date and within the past year. Two of the measures are candidate signals for the
-models (`fil_risk_same`, the word-count similarity of the risk section, and
-`fil_risk_new`, its share of new passages): like the insider signals they are
-built and tested in every training run, and given to the models that rank
-stocks only if they improve them. `cg ml status` shows the comparison.
+date and within the past year. Three of the measures are candidate signals for
+the models (`fil_report_same`, the word-count similarity of the whole report;
+`fil_risk_same`, the same for the risk section; and `fil_risk_new`, its share of
+new passages): like the insider signals they are built and tested in every
+training run, and given to the models that rank stocks only if they improve them.
+`cg ml status` shows the comparison.
+
+So far they don't. Among the stocks the models rank (about 1,600 a month have a
+report to compare), the whole report's similarity and the share of new passages
+each rank next month's returns on their own (mean IC 0.011 and 0.009, t 3.5 and
+3.8), and they overlap with nothing the models already use (rank correlations of
+0.1 or less). But that is a quarter of the models' own skill, and most of it is
+one tail: the fifth with the most new risk text lagged the average stock by 2.3%
+a year (t -3.3). Added to XGBoost over 246 months, the three signals left its
+mean IC at 0.032, against 0.034 without them (t of the difference -0.7). A signal
+that small could add about 0.002 at best, which is the size of this comparison's
+standard error, so the test can't confirm it and the signals stay on trial.
 
 ## Portfolio construction
 
@@ -633,7 +670,7 @@ use it until it has shown it helps. Four groups are on trial:
 | Insider | Insiders' open-market buying and selling | 0.029 | 0.032 | 219 | -0.6 |
 | Earnings | The move around the latest results announcement; the change in quarterly earnings on a year earlier | 0.041 | 0.041 | 309 | -0.7 |
 | Issuance | Growth in shares outstanding over one and three years, splits taken out | 0.043 | 0.041 | 309 | 1.0 |
-| Filings | How much the annual report's risk factors were rewritten | | | | waiting for the full corpus |
+| Filings | How much the annual report and its risk factors were rewritten | 0.032 | 0.034 | 246 | -0.7 |
 
 Issuance shows why the test is "what does it add" and not "does it work". Ranked
 by it alone, the stocks that issued the most shares lagged those that bought the
@@ -644,6 +681,9 @@ company that prints shares being usually the one that loses money and grows its
 balance sheet. Added to them it lifts the mean IC by 0.001, which is not
 distinguishable from nothing. The reaction to results has carried no signal on
 its own in this universe of larger, liquid stocks since 2004 (mean IC 0.002).
+The filings signals are the opposite of issuance: unrelated to the other inputs,
+but weak alone (mean IC about 0.01), so there is little for the models to gain
+([Company filings](#company-filings) has the study).
 
 Train on friday's GPU and install the models on haruhi, from PowerShell on the
 dev machine, about once a month once a new month's returns are in:

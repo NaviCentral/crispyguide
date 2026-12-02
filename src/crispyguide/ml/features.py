@@ -84,8 +84,11 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # are here because, over 219 months, they left XGBoost's ranking skill no better
 # (mean IC 0.029 with them, 0.032 without): its universe is larger, liquid
 # companies, where insider buying has carried no signal.
-# The filings signals (how much a company rewrote its risk factors) are new: a study
-# of fifths found the biggest rewriters lagging, and this is where that is tested.
+# The filings signals (how much a company rewrote its annual report and its risk
+# factors): on the full corpus the most rewritten fifth lagged the least by 3-4% a
+# year, mostly among companies under $2bn. Alone the signals rank weakly (mean IC
+# about 0.01, t 3.5); added to XGBoost over 246 months in December 2026 they left
+# its mean IC at 0.032, against 0.034 without them (t -0.7).
 # The earnings signals (stocks keep drifting the way they moved on their results) and
 # the issuance signals (companies that issue shares lag, those that buy back lead)
 # are among the best documented effects. Tested over 309 months in December 2026:
