@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import pandas as pd
 
+from ..research import flags as red_flags
 from ..research.backtest import TRADE_LAG
 from ..research.data import (
     BENCHMARK,
@@ -74,13 +75,32 @@ FEATURES = {
     # Issuance: the change in shares outstanding, with splits taken out
     "iss_shares_1y": "Growth in shares outstanding over a year (issues less buybacks)",
     "iss_shares_3y": "Growth in shares outstanding over three years",
+    # Red flags: what the company disclosed in the past year (research/flags.py)
+    "flg_auditor": "Changed its auditor in the past year (8-K item 4.01)",
+    "flg_restated": "Said earlier accounts can't be relied on, in the past year (item 4.02)",
+    "flg_listing": "Was told it broke a listing rule, or moved its listing, in the past year "
+                   "(item 3.01)",
+    "flg_private_sale": "Sold shares privately, unregistered, in the past year (item 3.02)",
+    "flg_exit": "Announced exit or restructuring costs in the past year (item 2.05)",
+    "flg_impaired": "Announced a material impairment in the past year (item 2.06)",
+    "flg_debt": "Had a debt come due early in the past year (item 2.04)",
+    "flg_warnings": "How many warnings apply: the first four above, and risk factors "
+                    "heavily rewritten in the latest annual report",
+}
+# Each red-flag feature, and the column of flags.table() it comes from.
+FLAG_FEATURES = {
+    "flg_auditor": "auditor_change", "flg_restated": "restatement",
+    "flg_listing": "listing_notice", "flg_private_sale": "private_sale",
+    "flg_exit": "exit_costs", "flg_impaired": "impairment", "flg_debt": "debt_accelerated",
+    "flg_warnings": "warnings",
 }
 # Features that came from one source, so a model can be trained with and without
 # them to see what they add (train.py's ablations).
 GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_")),
           "filings": tuple(name for name in FEATURES if name.startswith("fil_")),
           "earnings": tuple(name for name in FEATURES if name.startswith("ern_")),
-          "issuance": tuple(name for name in FEATURES if name.startswith("iss_"))}
+          "issuance": tuple(name for name in FEATURES if name.startswith("iss_")),
+          "flags": tuple(name for name in FEATURES if name.startswith("flg_"))}
 # Groups still on trial: built and tested in every training run, but not given to
 # the models that rank stocks until they have shown they help. The insider signals
 # are here because, over 219 months, they left XGBoost's ranking skill no better
@@ -96,7 +116,9 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # are among the best documented effects. Tested over 309 months in December 2026:
 # earnings left XGBoost's mean IC at 0.041, and issuance moved it to 0.043 (t 1.0).
 # Issuance is strong alone (IC -0.030, t -4.5), but the other inputs already carry it.
-CANDIDATES = ("insider", "filings", "earnings", "issuance")
+# The red flags (auditor changes, restatements, listing notices, private share sales,
+# and three other 8-K items) are tested from December 2026.
+CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags")
 
 
 def production() -> list[str]:
@@ -140,6 +162,11 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
                     len(data.calendar) - 1)
         announced_from = data.calendar[first]
     quarters = dict(iter(data.quarterly_earnings(usable).groupby("date")))
+    # Red flags are known from a year after 8-K items are on record; before that a
+    # stock without one is missing, not clean.
+    flagged = red_flags.table(data, usable)
+    flagged = dict(iter(flagged.groupby("date"))) if len(flagged) else {}
+    flags_from = red_flags.coverage(data)
     # Shares outstanding now, a year ago and three years ago, for every date at once.
     back = {d: [data.calendar[i - n] if i >= n else None for n in (YEAR, 3 * YEAR)]
             for d in usable for i in [data.calendar.get_loc(d)]}
@@ -235,6 +262,16 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
             f["ern_surprise"] = (quarter["earned"] - quarter["earned_prior"]) / mcap
         else:
             f["ern_surprise"] = np.nan
+
+        if flags_from is not None and date >= flags_from:
+            marks = flagged.get(date)
+            marks = (marks.set_index("ticker") if marks is not None
+                     else pd.DataFrame(columns=list(FLAG_FEATURES.values())))
+            for name, column in FLAG_FEATURES.items():
+                f[name] = marks[column].reindex(tickers).fillna(0).astype(float)
+        else:
+            for name in FLAG_FEATURES:
+                f[name] = np.nan
 
         # Issuance: log growth in shares outstanding, splits taken out.
         held = shares.get(date)

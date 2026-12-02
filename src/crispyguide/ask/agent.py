@@ -61,7 +61,11 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
 - sp500: S&P 500 changes (added, removed) and current/historical members.
 - metrics: one current snapshot per ticker (52-week high and low, moving averages,
   beta); it has no history, so don't backtest on it.
-- events: 8-K filing events by date. descriptions: what each indicator means.
+- events: 8-K filing events by date (eventcodes: the items filed under, joined by
+  '|'; 41 a change of auditor, 42 accounts restated, 31 a listing notice, 32 shares
+  sold privately, 22 results). descriptions: what each indicator means. A stock
+  screen's `warnings` column says which of those four a company filed in the past
+  year, and whether its annual report's risk factors were heavily rewritten.
 - rates: Treasury yields from the U.S. Treasury, one row per day since 1990, in
   percent a year: yield_1m, yield_3m, yield_6m, yield_1y, yield_2y, yield_3y,
   yield_5y, yield_7y, yield_10y, yield_20y, yield_30y (and yield_6w, yield_2m,

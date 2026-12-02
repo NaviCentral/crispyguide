@@ -39,6 +39,7 @@ LABELS = {
     "beats_cash": "Beats T-bills",
     "carry": "Yield over T-bills",
     "stand_aside": "Stands aside (a filter is on)",
+    "warnings": "Warnings (past year)",
 }
 PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability",
            "bought_share", "carry"}

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from . import construction, significance
+from . import construction, flags, significance
 from .data import BENCHMARK, RISK_FREE, Dataset, rebalance_dates, to_returns
 from .strategies import params_dict
 
@@ -316,4 +316,9 @@ def screen(strategy, data: Dataset) -> tuple[pd.Timestamp, pd.DataFrame, pd.Seri
     table = strategy.rank(data, [date]).get(date)
     if table is None or table.empty:
         raise ValueError(f"nothing eligible on {date.date()}")
+    if "warnings" in strategy.display_columns:
+        # What each stock disclosed in the past year that has warned of trouble.
+        warned = flags.latest(data, date)
+        if len(warned):
+            table = table.assign(warnings=warned.reindex(table.index).fillna("").to_numpy())
     return date, table, construction.target_weights(strategy, data, date, table, pd.Index([]))

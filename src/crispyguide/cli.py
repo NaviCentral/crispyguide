@@ -648,6 +648,61 @@ def cmd_filings(settings, args) -> int:
     return 0
 
 
+@_research_command
+def cmd_flags(settings, args) -> int:
+    from .research import flags
+    from .research.data import Dataset
+
+    data = Dataset(settings.lake)
+    if args.action == "study":
+        from .ml import redflags
+
+        model = None if args.model == "none" else args.model
+        stocks = redflags.frame(data, model)
+        sizes = [("all ranked stocks", None, None)]
+        if args.by_size:
+            sizes += [("under $2bn", None, 2000.0), ("$2bn and over", 2000.0, None)]
+        for label, low, high in sizes:
+            result = redflags.study(data, model, low, high, stocks)
+            a = result.attrs
+            print(f"\nRed flags among {label}, {a['from']:%Y-%m} to {a['to']:%Y-%m} (about "
+                  f"{a['stocks']:,.0f} a month). Next month's return, a year: less the "
+                  "average stock's, and less that of stocks the "
+                  f"{model or 'model'} model scored alike.\n")
+            print(f"{'':<24}{'stocks a month':>15}{'share':>8}{'excess':>9}{'t':>7}"
+                  f"{'scored alike':>14}{'t':>7}")
+            for kind in (True, False):
+                if not kind:
+                    print("tested with them, not warnings:")
+                for r in result[result["warning"] == kind].to_dict("records"):
+                    def cell(value, fmt):
+                        return "" if value != value else format(value, fmt)
+
+                    print(f"{r['flag']:<24}{r['stocks a month']:>15.0f}{r['share']:>8.1%}"
+                          f"{cell(r['excess a year'], '.1%'):>9}{cell(r['t'], '.1f'):>7}"
+                          f"{cell(r['against stocks scored alike'], '.1%'):>14}"
+                          f"{cell(r['t alike'], '.1f'):>7}")
+        return 0
+    date = data.calendar[-1]
+    first = flags.coverage(data)
+    if first is None or date < first:
+        print("no red flags on record: they need a year of 8-K filings in the events table")
+        return 1
+    table = flags.table(data, [date])
+    print(f"Red flags in force at the close on {date.date()} (from the past year's filings):")
+    def count(label, n, note=""):
+        print(f"  {label:<24}{n:>6,} {'company' if n == 1 else 'companies'}{note}")
+
+    for name in flags.COLUMNS:
+        count(flags.LABELS[name], int(table[name].sum()),
+              "" if name in flags.WARNINGS else "  (not a warning)")
+    count("two or more warnings", int((table["warnings"] >= 2).sum()))
+    warned = flags.latest(data, date)
+    for ticker in [t.upper() for t in args.tickers]:
+        print(f"{ticker}: {warned.get(ticker) or 'no warnings'}")
+    return 0
+
+
 def _print_ml_scores(report: dict, key: str) -> None:
     print(f"{'':<36}{'months':>7}{'mean IC':>9}{'t-stat':>8}{'IC > 0':>8}"
           f"{'best-worst':>12}{'best-avg':>10}")
@@ -954,6 +1009,18 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--by-size", action="store_true",
                    help="one line per size band instead of the fifths")
     p.set_defaults(fn=cmd_filings)
+
+    p = sub.add_parser("flags", help="red flags: what companies disclosed in the past year "
+                                     "that has warned of trouble")
+    p.add_argument("action", choices=("show", "study"),
+                   help="show: what is in force now. study: did flagged stocks go on to lag?")
+    p.add_argument("tickers", nargs="*", help="with show: also these stocks' warnings")
+    p.add_argument("--by-size", action="store_true",
+                   help="with study: also for companies under and over $2bn")
+    p.add_argument("--model", default="xgb", choices=("xgb", "ridge", "xgb_3m", "none"),
+                   help="with study: the model whose ranking flagged stocks are compared "
+                        "within (default xgb)")
+    p.set_defaults(fn=cmd_flags)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
                                      "recorded at the time, and how they've done")

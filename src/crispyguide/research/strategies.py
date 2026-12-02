@@ -217,7 +217,7 @@ class StockFactors:
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "momentum", "earnings_yield",
         "book_to_market", "gross_profitability", "momentum_rank", "value_rank",
-        "quality_rank", "score", "model_score",
+        "quality_rank", "score", "model_score", "warnings",
     )
 
     def __init__(self, params: StockFactorParams | None = None):
@@ -622,7 +622,7 @@ class MlStocks:
     factor_columns = ("score",)
     display_columns = (
         "rank", "name", "sector", "price", "marketcap", "mom_12_1", "earnings_yield",
-        "book_to_market", "gross_profitability", "score",
+        "book_to_market", "gross_profitability", "score", "warnings",
     )
 
     def __init__(self, params: MlStockParams | None = None):
@@ -724,7 +724,7 @@ class InsiderBuys:
     uses_snapshots = True
     factor_columns = ("score",)
     display_columns = ("rank", "name", "sector", "price", "marketcap", "buyers",
-                       "officer_buyers", "sellers", "bought_share", "score")
+                       "officer_buyers", "sellers", "bought_share", "score", "warnings")
 
     def __init__(self, params: InsiderBuysParams | None = None):
         self.params = validate(params or InsiderBuysParams())
@@ -855,7 +855,7 @@ class Blend:
     )
     uses_stock_panels = True
     factor_columns = ()
-    display_columns = ("part", "rank", "name", "sector", "price", "score")
+    display_columns = ("part", "rank", "name", "sector", "price", "score", "warnings")
 
     def __init__(self, params: BlendParams | None = None):
         self.params = validate(params or BlendParams())

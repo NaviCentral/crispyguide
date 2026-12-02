@@ -215,7 +215,21 @@ def results_announcements():
         for day in range(ANNOUNCED_FROM + k % 15, last, ANNOUNCED_EVERY):
             rows.append({"ticker": f"S{k:02d}", "date": DATES[day], "eventcodes": "22|91"})
         rows.append({"ticker": f"S{k:02d}", "date": DATES[10 + k % 7], "eventcodes": "52|81"})
-    return pd.DataFrame(rows)
+    return pd.DataFrame([*rows, *RED_FLAGS])
+
+
+# 8-K filings that are red flags (research/flags.py), with what each tests.
+RED_FLAGS = [
+    {"ticker": "S05", "date": DATES[300], "eventcodes": "41|91"},  # auditor; S05 also rewrote
+    {"ticker": "S10", "date": DATES[310], "eventcodes": "42"},  # a restatement, nothing else
+    {"ticker": "S14", "date": DATES[380], "eventcodes": "31|81"},  # a listing notice, then
+    {"ticker": "S14", "date": DATES[385], "eventcodes": "32"},  # a private sale: two warnings
+    {"ticker": "S16", "date": DATES[150], "eventcodes": "32|91"},  # lapses a year on
+    {"ticker": "S17", "date": pd.Timestamp("2021-06-30"), "eventcodes": "41"},  # on a month end
+    {"ticker": "S20", "date": DATES[330], "eventcodes": "25|91"},  # tested, not warnings:
+    {"ticker": "S21", "date": DATES[340], "eventcodes": "26"},  # exit costs, an impairment,
+    {"ticker": "S22", "date": DATES[345], "eventcodes": "24"},  # a debt due early
+]
 
 
 FILED_FROM = 200  # stock k's annual report is filed on day FILED_FROM + k % 20

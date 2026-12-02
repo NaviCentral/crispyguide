@@ -58,7 +58,15 @@ INSIDER_COLUMNS = {
         help="Different insiders who sold on the open market in the past 6 months. "
              "Insiders sell for many reasons, so this says less than buying does."),
 }
+WARNING_COLUMNS = {
+    "warnings": st.column_config.Column(
+        "Warnings",
+        help="What the company disclosed in the past year that has warned of trouble: a "
+             "change of auditor, accounts restated, a listing notice, shares sold privately, "
+             "or risk factors heavily rewritten in its annual report."),
+}
 HOLDINGS_COLUMNS.update(INSIDER_COLUMNS)
+HOLDINGS_COLUMNS.update(WARNING_COLUMNS)
 FLAG_MODEL = "xgb"  # the model whose worst fifth is flagged
 FLAG_BELOW = 0.2
 
@@ -107,6 +115,39 @@ def _with_insiders(table: pd.DataFrame, data: Dataset) -> pd.DataFrame:
     stocks = stocks.index[stocks["kind"] == "stock"]
     counts = active.reindex(stocks).fillna(0).reindex(table.index)  # no filings: none traded
     return table.join(counts)
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _warnings(_data: Dataset, key: str):
+    """Each warned stock's red flags in words at the latest close (research/flags.py)."""
+    from crispyguide.research import flags
+
+    return flags.latest(_data)
+
+
+def _with_warnings(table: pd.DataFrame, data: Dataset) -> pd.DataFrame:
+    """Add the warnings column to a table indexed by symbol, when any are on record."""
+    warned = _warnings(data, json.dumps(data.version))
+    if not len(warned):
+        return table
+    return table.assign(warnings=warned.reindex(table.index).fillna("").to_numpy())
+
+
+def _warn(table: pd.DataFrame) -> None:
+    """Say which of the table's stocks carry warnings, and what to make of them."""
+    if "warnings" not in table:
+        return
+    warned = table.loc[table["warnings"] != "", "warnings"]
+    if len(warned):
+        st.warning(WARNING_NOTE.format(
+            names="; ".join(f"{symbol}: {text}" for symbol, text in warned.items())))
+
+
+WARNING_NOTE = (
+    "Disclosed in the past year: {names}. Stocks with two or more of these warnings have "
+    "gone on to lag, also against stocks the model scored alike; one alone says less. "
+    "It's a reason to read the filing, not a sell signal."
+)
 
 
 def _flag(symbols, scores) -> list[str]:
@@ -255,7 +296,7 @@ def _holdings_view(current, scores=None, data=None) -> None:
     if scores is not None:
         table["model_score"] = scores.reindex(table.index)
     if data is not None:
-        table = _with_insiders(table, data)
+        table = _with_warnings(_with_insiders(table, data), data)
     unrealized = table["unrealized"].sum(min_count=1)
     tiles = st.columns(4)
     tiles[0].metric("Market value", f"${current.value:,.0f}",
@@ -277,6 +318,7 @@ def _holdings_view(current, scores=None, data=None) -> None:
     flagged = _flag(table.index, scores)
     if flagged:
         st.warning(FLAG_NOTE.format(names=", ".join(flagged)))
+    _warn(table)
 
 
 # ---------------------------------------------------------------- performance and risk
@@ -530,16 +572,17 @@ def _watchlists(data, data_dir) -> None:
     scores = _scores(data)
     if scores is not None:
         table["model_score"] = scores.reindex(table.index)
-    table = _with_insiders(table, data)
+    table = _with_warnings(_with_insiders(table, data), data)
     st.dataframe(table, column_config={
         "name": "Name", "sector": "Sector", "price": _money("Price"),
         "return_1m": _pct("1 month"), "return_3m": _pct("3 months"), "return_12m": _pct("12 months"),
-        "model_score": HOLDINGS_COLUMNS["model_score"], **INSIDER_COLUMNS,
+        "model_score": HOLDINGS_COLUMNS["model_score"], **INSIDER_COLUMNS, **WARNING_COLUMNS,
     })
     st.caption("Returns include dividends.")
     flagged = _flag(table.index, scores)
     if flagged:
         st.warning(FLAG_NOTE.format(names=", ".join(flagged)))
+    _warn(table)
     unknown = table.index[table["price"].isna()].tolist()
     if unknown:
         st.caption(f"No prices for {', '.join(unknown)}.")
