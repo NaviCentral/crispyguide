@@ -268,6 +268,12 @@ against being fooled:
 A finding that stops working can be dropped. It stays in the record, marked, so
 that giving up is on the record too.
 
+The record was started on 2 December 2026 with four findings from the earlier
+studies, each noted with the conditions its study had looked at: two or more
+warnings (the best of 9), risk factors rewritten (of 3), heavy share issuers
+(of 2) and the model's worst fifth. Their months since begin with the December
+2026 month end.
+
 ```
 cg study run "flg_warnings >= 2" --horizon 1
 cg study run "ins_buyers_3m >= 3" --among "marketcap < 1000" --entered

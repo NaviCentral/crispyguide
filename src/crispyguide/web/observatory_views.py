@@ -95,6 +95,8 @@ def _ask_view(data: Dataset, data_dir: Path, key: str) -> None:
         "the close after the month end, before costs. Every different condition studied "
         "is counted, because the more that are tried, the likelier the best of them is luck."
     )
+    # The default is set here, not on the widget: a finding studied again sets it too.
+    st.session_state.setdefault("study.horizon", 3)
     st.selectbox("Start from an example", list(EXAMPLES), index=None, key="study.example",
                  on_change=_use_example, placeholder="Pick one, or write your own below")
     with st.form("study.form"):
@@ -108,8 +110,8 @@ def _ask_view(data: Dataset, data_dir: Path, key: str) -> None:
             help="Keep to stocks meeting this: both the ones that met the condition and the "
                  "ones they are compared with.")
         c1, c2, c3 = st.columns([1, 3, 1], vertical_alignment="bottom")
-        horizon = c1.selectbox("Returns over the next", list(AFTER), index=1,
-                               format_func=AFTER.get, key="study.horizon")
+        horizon = c1.selectbox("Returns over the next", list(AFTER), format_func=AFTER.get,
+                               key="study.horizon")
         entered = c2.checkbox("Count a stock only in the month it starts to meet the "
                               "condition", key="study.entered")
         go = c3.form_submit_button("Study", type="primary", width="stretch")
