@@ -1,5 +1,7 @@
 """The observatory: conditions, what followed them, and the record of findings."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -219,6 +221,10 @@ def test_looks_are_counted_once_per_condition_and_start_again_after_a_finding(tm
     assert found["result"]["summary"]["gap"] == result.summary["gap"]
     assert findings.looks_since_last(tmp_path) == 0
     assert list(findings.looks(tmp_path)["source"])[0] == "web" and len(findings.looks(tmp_path)) == 5
+    # The count starts again at once, however soon the next look comes.
+    assert look("trend > 10") == 1 and look("marked > 0") == 2
+    findings.save(tmp_path, "trend", "", study.run(panel, study.Spec("trend > 10")))
+    assert findings.finding(tmp_path, "trend")["looks"] == 2
 
     with pytest.raises(ValueError, match="already a finding"):
         findings.save(tmp_path, "high level", "", result)
@@ -324,3 +330,82 @@ def test_the_command_line_studies_records_and_follows_a_finding(tmp_path, monkey
     assert "(dropped)" in cg("findings", "list")[1]
     settings = config.load()
     assert (settings.data_dir / "observatory" / "panel.parquet").exists()
+
+
+def test_ask_studies_a_condition_and_reads_the_findings(tmp_path):
+    from crispyguide.ask.tools import DEFINITIONS, Toolbox
+
+    data = build_lake(tmp_path / "lake")
+    box = Toolbox(data, tmp_path)
+    assert {"list_measures", "study", "findings"} <= {d["name"] for d in DEFINITIONS}
+    out = box.run("list_measures", {})
+    assert not out.is_error and "shi_ratio" in out.text and "pct(x)" in out.text
+    assert "No findings recorded yet" in box.run("findings", {}).text
+
+    out = box.run("study", {"condition": "pct(mom_12_1) > 0.5", "horizon": 1})
+    assert not out.is_error and "met the condition" in out.text
+    assert "By company size:" in out.text and len(out.tables) == 3
+    assert findings.looks(tmp_path)["source"].tolist() == ["ask"]
+    wrong = box.run("study", {"condition": "momentum > 1"})
+    assert wrong.is_error and "no measure called 'momentum'" in wrong.text
+    assert box.run("study", {"condition": "mom_12_1 > 0", "horizon": 2}).is_error
+
+    panel = measures.panel(data, tmp_path)
+    findings.save(tmp_path, "winners", "a check",
+                  study.run(panel, study.Spec("pct(mom_12_1) > 0.5", horizon=1)))
+    out = box.run("findings", {})
+    assert not out.is_error and "winners" in out.text and len(out.tables) == 1
+    out = box.run("findings", {"finding": "winners"})
+    assert "the best of 1 conditions looked at" in out.text and "Note: a check" in out.text
+    assert "Since found: no month end yet." in out.text
+    assert box.run("findings", {"finding": "nope"}).is_error
+
+
+def test_the_study_tab_studies_records_and_follows(tmp_path, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    from test_web import APP, by_label
+
+    build_lake(tmp_path / "lake")
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    monkeypatch.setenv("CG_WEB_PASSWORD", "")
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    assert not at.exception
+    # Opening the page builds nothing: the panel is made when first asked for.
+    assert not (tmp_path / "observatory").exists()
+    assert any("No findings recorded yet" in i.value for i in at.info)
+    listed = next(t.value for t in at.dataframe if "measure" in t.value.columns)
+    assert "shi_ratio" in set(listed["measure"]) and not listed["values from"].any()
+
+    at.selectbox(key="study.example").set_value("Changed its auditor in the past year").run()
+    assert at.text_input(key="study.condition").value == "flg_auditor > 0"
+    # A form's fields are sent with its button, so set them and click in one go.
+    at.text_input(key="study.condition").set_value("pct(mom_12_1) >")
+    by_label(at.button, "Study").click().run()
+    assert any("couldn't read the condition" in e.value for e in at.error)
+
+    at.text_input(key="study.condition").set_value("pct(mom_12_1) > 0.5")
+    at.selectbox(key="study.horizon").set_value(1)
+    by_label(at.button, "Study").click().run()
+    assert not at.exception and not any("condition" in e.value for e in at.error)
+    assert any("stocks a month met the condition" in m.value for m in at.markdown)
+    assert any("meeting it at" in m.value for m in at.markdown)
+    specs = [json.loads(c.proto.spec) for c in at.get("vega_lite_chart")]
+    assert any("Growth of $1 earning the gap" in json.dumps(s) for s in specs)
+    assert findings.looks_since_last(tmp_path) == 1
+
+    at.text_input(key="study.save.name").set_value("winners")
+    at.text_input(key="study.save.note").set_value("momentum, as a check")
+    by_label(at.button, "Record").click().run()
+    assert not at.exception
+    assert any("Recorded 'winners'" in s.value for s in at.success)
+    assert [f["name"] for f in findings.findings(tmp_path)] == ["winners"]
+    assert any("winners" in e.label for e in at.expander)
+    assert any("no month end yet" in m.value for m in at.markdown)
+    table = next(t.value for t in at.dataframe if "gap_since" in t.value.columns)
+    assert table["finding"].tolist() == ["winners"] and table["looks"].tolist() == [1]
+
+    by_label(at.button, "Drop").click().run()
+    assert not at.exception and not findings.findings(tmp_path, active_only=True)

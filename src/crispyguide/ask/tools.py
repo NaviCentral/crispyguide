@@ -148,6 +148,48 @@ DEFINITIONS = [
         "input_schema": {"type": "object", "properties": {"account": ACCOUNT}},
     },
     {
+        "name": "list_measures",
+        "description": "The measures and functions a study's condition can use: what each "
+                       "means and the month its values begin. Call this before writing a "
+                       "condition.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "study",
+        "description": "What followed when stocks met a condition. At each month end the "
+                       "ranked stocks meeting it are set against those that don't, over the "
+                       "next 1, 3, 6 and 12 months: against the rest, against stocks of the "
+                       "same sector and size, and against stocks the model scored alike, "
+                       "each with a t-statistic, then by halves of the history and by "
+                       "company size, with the stocks meeting it now. Use this, not SQL, to "
+                       "test whether a pattern has mattered. Every different condition "
+                       "studied is counted and the count comes back with the result: the "
+                       "more that are tried, the likelier the best is luck, so study the "
+                       "question asked rather than hunting through variants.",
+        "input_schema": {"type": "object", "properties": {
+            "condition": {"type": "string", "description": "Comparisons of measures joined "
+                          "with and, or, not, e.g. \"shi_ratio > 0.1 and pct(mom_12_1) < "
+                          "0.2\". list_measures gives the names and functions."},
+            "among": {"type": "string", "description": "Optional: keep both sides of the "
+                      "comparison to stocks meeting this, e.g. \"marketcap < 2000\"."},
+            "entered": {"type": "boolean", "description": "Count a stock only in the month "
+                        "it starts to meet the condition (an event, not a state). "
+                        "Default false."},
+            "horizon": {"type": "integer", "enum": [1, 3, 6, 12], "description": "Months of "
+                        "return the headline, halves and sizes are for (default 3). All "
+                        "four horizons are in the table either way."},
+        }, "required": ["condition"]},
+    },
+    {
+        "name": "findings",
+        "description": "Findings the person recorded from past studies: each as it stood "
+                       "when found, and on the month ends since, which could not have "
+                       "shaped it. With a name: that finding in detail. Read-only: findings "
+                       "are recorded from the Study tab.",
+        "input_schema": {"type": "object", "properties": {
+            "finding": {"type": "string", "description": "A finding's name. Omit for all."}}},
+    },
+    {
         "name": "trade_list",
         "description": "The orders, in whole shares, that would move an account to a "
                        "strategy's targets at the latest close. A calculation only: nothing is "
@@ -321,6 +363,86 @@ class Toolbox:
         return ToolOutput("\n".join([*sweep.describe(meta), "Top variants by alpha t-statistic "
                                      "(adjusted_p allows for the number tried):", _csv(top)]),
                           [("Top variants", top)])
+
+    # ------------------------------------------------------------ observatory
+
+    def _panel(self):
+        from ..observatory import measures
+
+        return measures.panel(self.data, self.data_dir)
+
+    def _list_measures(self) -> ToolOutput:
+        from ..observatory import expression, measures
+
+        panel = self._panel()
+        known, covered = measures.catalogue(), panel.coverage()
+        frame = pd.DataFrame([
+            {"group": section, "measure": name, "meaning": known[name],
+             "values_from": covered.get(name, "")[:7]}
+            for section, names in measures.SECTIONS.items() for name in names])
+        text = ("One row per ranked stock and month end, from " + panel.meta.get("from", "")
+                + " to " + panel.meta.get("to", "") + ". Ranked stocks: at least $5 a share, "
+                "$300M of market value and $2M traded a day, without financials and real "
+                "estate. A stock with no value for a measure doesn't meet a condition on "
+                "it. 20% means 0.2.\nFunctions:\n"
+                + "\n".join(expression.FUNCTIONS.values()) + "\nMeasures:\n" + _csv(frame))
+        return ToolOutput(text, [("Measures", frame)])
+
+    def _study(self, condition: str, among: str = "", entered: bool = False,
+               horizon: int = 3) -> ToolOutput:
+        from ..observatory import findings, study
+
+        result = study.run(self._panel(), study.Spec(condition, among or "", bool(entered),
+                                                     int(horizon)))
+        looks = findings.note_look(self.data_dir, result, "ask")
+        latest = result.latest.head(40)
+        text = "\n".join([
+            *study.describe(result, looks),
+            "By horizon (returns and gaps are a year; comparable: same sector and size; "
+            "alike: same fifth of the model's ranking):", _csv(result.horizons),
+            "By halves of the months:", _csv(result.halves),
+            "By company size:", _csv(result.sizes),
+            f"Meeting it at {result.summary['latest']}, largest first"
+            + (f" (the first {len(latest)} of {len(result.latest)})"
+               if len(result.latest) > len(latest) else "") + ":", _csv(latest)])
+        return ToolOutput(text, [("What followed, by horizon", result.horizons),
+                                 ("By company size", result.sizes),
+                                 (f"Meeting it at {result.summary['latest']}", result.latest)])
+
+    def _findings(self, finding: str | None = None) -> ToolOutput:
+        from ..observatory import findings as record
+        from ..observatory import study
+
+        if finding is None:
+            if not record.findings(self.data_dir):
+                return ToolOutput("No findings recorded yet. They are recorded from the "
+                                  "Study tab, or with `cg study run CONDITION --save NAME`.")
+            frame = record.summary(self._panel(), self.data_dir)
+            note = ("gap and t: the finding as it stood when found, at its own horizon; "
+                    "looks: the conditions looked at to find it; best_of_p: at most this "
+                    "likely by luck given those looks. The _since columns are month ends "
+                    "after it was found: the honest test, thin until months accumulate.")
+            return ToolOutput(note + "\n" + _csv(frame), [("Findings", frame)])
+        found = record.finding(self.data_dir, finding)
+        was = found["result"]["summary"]
+        lines = [f"{found['name']}: found {found['found_at'][:10]} with data through "
+                 f"{found['seen_through']}, the best of {found['looks']} conditions looked at."
+                 + ("" if found["active"] else " Since dropped."),
+                 f"Condition: {found['condition']}"
+                 + (f"; among: {found['among']}" if found["among"] else "")
+                 + ("; counted in the month a stock starts to meet it" if found["entered"]
+                    else ""),
+                 f"Note: {found['note']}" if found["note"] else "",
+                 f"When found: {json.dumps(was, default=str)}"]
+        after = record.since_found(self._panel(), found)
+        tables = []
+        if after is None:
+            lines.append("Since found: no month end yet.")
+        else:
+            lines += ["Since found (month ends after that close only):",
+                      *study.describe(after), _csv(after.horizons)]
+            tables.append(("Since found, by horizon", after.horizons))
+        return ToolOutput("\n".join(line for line in lines if line), tables)
 
     def _track_record(self, track: str | None = None) -> ToolOutput:
         from ..research import track as tracking

@@ -246,7 +246,7 @@ def _pct(value: float | None, digits: int = 1) -> str:
     return "n/a" if value is None or value != value else f"{abs(value):.{digits}%}"
 
 
-def _t(value: float | None) -> str:
+def t_note(value: float | None) -> str:
     return "" if value is None or value != value else f" (t {value:.1f})"
 
 
@@ -254,10 +254,10 @@ def _gap(value: float | None, t: float | None, than: str) -> str:
     if value is None or value != value:
         return f"can't be compared with {than}"
     word = "more" if value >= 0 else "less"
-    return f"{_pct(value)} a year {word} than {than}{_t(t)}"
+    return f"{_pct(value)} a year {word} than {than}{t_note(t)}"
 
 
-def _odds(p: float | None) -> str:
+def odds(p: float | None) -> str:
     if p is None:
         return "unknown"
     if p >= 0.2:
@@ -293,15 +293,15 @@ def describe(result: Result, looks: int | None = None) -> list[str]:
             first, second = s["halves"]
             lines.append(
                 f"By halves: {first['from'][:7]} to {first['to'][:7]}, "
-                f"{_signed(first['gap'])} a year{_t(first['t'])}; {second['from'][:7]} to "
-                f"{second['to'][:7]}, {_signed(second['gap'])} a year{_t(second['t'])}.")
+                f"{signed(first['gap'])} a year{t_note(first['t'])}; {second['from'][:7]} to "
+                f"{second['to'][:7]}, {signed(second['gap'])} a year{t_note(second['t'])}.")
         if s["months"] < THIN_MONTHS:
             lines.append(f"That is only {s['months']} months: too few to lean on.")
         elif s["p"] is not None:
-            chance = f"Chance alone gives a t this large {_odds(s['p'])}"
+            chance = f"Chance alone gives a t this large {odds(s['p'])}"
             if looks and looks > 1:
                 chance += (f"; as the best of the {looks} conditions looked at since the last "
-                           f"finding, at most {_odds(best_of(s['p'], looks))}")
+                           f"finding, at most {odds(best_of(s['p'], looks))}")
             lines.append(chance + ".")
     lines.append(f"At {s['latest']}, {s['meeting_now']} "
                  f"stock{'' if s['meeting_now'] == 1 else 's'} "
@@ -309,5 +309,5 @@ def describe(result: Result, looks: int | None = None) -> list[str]:
     return lines
 
 
-def _signed(value: float | None) -> str:
+def signed(value: float | None) -> str:
     return "n/a" if value is None or value != value else f"{value:+.1%}"

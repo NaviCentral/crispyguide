@@ -46,9 +46,11 @@ def test_app_renders_every_tab(start):
     run, _ = start
     at = run()
     assert not at.exception
-    assert [t.label for t in at.tabs] == [
-        "Portfolio", "Ask", "Screener", "Backtest", "Track record", "Ticker", "SQL",
-        "Data health"]
+    top = ["Portfolio", "Study", "Ask", "Screener", "Backtest", "Track record", "Ticker", "SQL",
+           "Data health"]
+    labels = [t.label for t in at.tabs]  # tabs within a tab are listed too
+    assert [label for label in labels if label in top] == top
+    assert {"Study a condition", "Findings", "What a condition can use"} <= set(labels)
     assert any("ANTHROPIC_API_KEY" in i.value for i in at.info)  # Ask, before a key is set
     assert any("as of the close on" in s.value for s in at.subheader)  # Screener
     assert any("No backtests yet" in i.value for i in at.info)  # Backtest

@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS findings (
     found_at     TEXT NOT NULL,
     seen_through TEXT NOT NULL,   -- the last close in the data when it was found
     looks        INTEGER NOT NULL,  -- different conditions looked at since the finding before
+    look_id      INTEGER NOT NULL,  -- the latest look when it was found: later ones count anew
     result       TEXT NOT NULL,   -- JSON: the study as it stood
     code_version TEXT,
     active       INTEGER NOT NULL DEFAULT 1
@@ -108,9 +109,8 @@ def looks_since_last(data_dir: Path, including: str | None = None) -> int:
     if not path(data_dir).exists():
         return 1 if including else 0
     with connect(data_dir) as con:
-        last = con.execute("SELECT max(found_at) FROM findings").fetchone()[0] or ""
-        keys = {r[0] for r in con.execute(
-            "SELECT DISTINCT key FROM looks WHERE looked_at > ?", (last,))}
+        last = con.execute("SELECT COALESCE(max(look_id), 0) FROM findings").fetchone()[0]
+        keys = {r[0] for r in con.execute("SELECT DISTINCT key FROM looks WHERE id > ?", (last,))}
     if including:
         keys.add(including)
     return len(keys)
@@ -146,11 +146,13 @@ def save(data_dir: Path, name: str, note: str, result: study.Result) -> int:
     with connect(data_dir) as con:
         if con.execute("SELECT 1 FROM findings WHERE name = ?", (name,)).fetchone():
             raise ValueError(f"there is already a finding called {name!r}")
+        latest = con.execute("SELECT COALESCE(max(id), 0) FROM looks").fetchone()[0]
         return con.execute(
             "INSERT INTO findings (name, note, condition, among, entered, horizon, found_at, "
-            "seen_through, looks, result, code_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "seen_through, looks, look_id, result, code_version) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (name, note.strip(), spec.condition.strip(), spec.among.strip(), int(spec.entered),
-             spec.horizon, _now(), result.summary["through"], count,
+             spec.horizon, _now(), result.summary["through"], count, latest,
              json.dumps(result.record()), code_version())).lastrowid
 
 

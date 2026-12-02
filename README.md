@@ -2,15 +2,36 @@
 
 [![CI](https://github.com/NaviCentral/crispyguide/actions/workflows/ci.yml/badge.svg)](https://github.com/NaviCentral/crispyguide/actions/workflows/ci.yml)
 
-A personal quantitative analysis system for US equities and ETFs, for investing
-and medium-term trading. It is analysis only: trades are placed by hand.
+A personal observatory for US equities and ETFs. It watches prices, company
+filings and the economy for what is changing and what goes with what, tests any
+pattern you describe against history, and keeps an honest record of which
+findings held up afterwards. It is analysis only: trades are placed by hand.
 
-Phase 1 is the data foundation: nightly ingestion from Sharadar, a local data
-lake, health checks, and a small web interface. Phase 2 adds research: two
-example strategies, a screener, a backtester and a log of every backtest run
-(see [Research](#research)). Phase 3 adds your own portfolio: Webull imports,
-holdings, performance and risk, trade lists from a strategy, a plan journal and
-watchlists (see [Portfolio](#portfolio)).
+It began as a search for stocks to pick, and that work is all still here: a
+nightly data lake, strategies with a screener and a backtester
+([Research](#research)), trained models ([Machine learning](#machine-learning)),
+forward tracking ([Track record](#track-record)) and your own holdings from the
+broker ([Portfolio](#portfolio)). What it found is why the aim changed in
+December 2026. The models rank stocks better than chance, but the portfolios
+built from them show no return beyond well-known tilts that can be told from
+luck; six groups of new signals added nothing to the models; only the fund
+rotation kept an edge ([How sure is a result?](#how-sure-is-a-result)). The
+same data says a good deal about what is going on, even where it doesn't say
+what to buy.
+
+Where it is going, in order:
+
+1. **A test bench and a findings record.** Built: see [Observatory](#observatory).
+2. **What is changing.** A market page of gauges against their own history;
+   market-wide totals of insider trades, short interest, share issuance and
+   warnings; and whatever is furthest from normal.
+3. **What companies are saying.** How often a phrase or an idea appears in
+   annual reports over the years, and which newly added risks are spreading.
+4. **How things are connected.** Companies that describe themselves alike or
+   name each other, stocks that have started to move together, and what each
+   responds to among rates, credit, oil and gold.
+5. **Letting the machine look.** A scan for one series moving before another,
+   found on one half of history and confirmed on the other.
 
 ## How it fits together
 
@@ -150,6 +171,116 @@ Run either setup again to change the password, or with `--remove` to undo it.
 process can use the share. Code asks for it with `settings.nas()`, which is
 `None` unless the share is really mounted, so nothing is ever written into an
 empty folder by mistake. `CG_NAS_DIR` moves the mount point.
+
+## Observatory
+
+### Studying a condition
+
+The **Study** tab (and `cg study run`) answers one kind of question: when stocks
+were in some state, what happened next? Describe the state as a condition:
+
+```
+flg_auditor > 0
+growth(shi_ratio, 3) > 1 and shi_ratio > 5%
+sector_avg(mom_6_1) < -20% and pct(mom_6_1, sector) > 0.8
+```
+
+At each month end the stocks meeting it are set against the ones that don't,
+over the next 1, 3, 6 and 12 months. Returns run from the close after the month
+end, as the backtester trades, before costs. Three comparisons, each with a
+t-statistic:
+
+- **against the rest**: their average return less the other stocks';
+- **against comparable stocks**: less the stocks of the same sector and size
+  that didn't meet it, so a gap isn't just "small companies" or "energy";
+- **against stocks the model scored alike**: what the condition says that the
+  model's inputs don't already.
+
+The result also comes for each half of its months and for small, mid-sized and
+large companies, with a chart of when the gap opened and closed and the stocks
+meeting the condition now. A month counts only when at least five stocks met
+the condition and five didn't.
+
+A condition can use 48 measures, each as it was known at the month end: the
+models' 21 inputs in their own units, the signals on trial (insider trades,
+annual-report changes, earnings, share issuance, short interest, red flags),
+the sector, size and price, and where the averaged model ranked the stock.
+`cg study measures`, or the tab's third page, lists them with the month each
+begins. Comparisons are joined with `and`, `or` and `not`, and `20%` means 0.2.
+A few functions do the rest: `pct(x)` is a stock's standing among that month's
+stocks (`pct(x, sector)` within its sector); `prev`, `change` and `growth` look
+n months back; `sector_avg` and `market_avg` average over the sector or
+everything. `--among` keeps both sides of the comparison to some group, and
+`--entered` counts a stock only in the month it starts to meet the condition.
+The stocks are the ones the models rank: at least $5 a share, $300M of market
+value and $2M traded a day, without financials and real estate. A condition is
+parsed, never executed: anything but measures, numbers, comparisons and those
+functions is refused.
+
+The measures sit in a panel of every ranked stock at every month end (575,000
+rows from the end of 1998), kept in `data/observatory/` and rebuilt by the
+scheduler each morning in about half a minute. A study then takes under a
+second.
+
+Run on the questions this project had answered with studies built by hand, it
+gives the same answers (gaps are a year, against the rest, to October 2026):
+
+| Condition | Over the next | Months | Gap | t | Against comparable | t | Against scored alike | t | First half | Second half |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `flg_auditor > 0` | month | 255 | -6.1% | -3.0 | -5.8% | -3.1 | -5.0% | -2.6 | -3.3% | -8.9% |
+| `flg_warnings >= 2` | month | 255 | -6.6% | -2.9 | -6.6% | -3.2 | -5.6% | -2.8 | -5.1% | -8.0% |
+| `flg_exit > 0` | month | 255 | +3.4% | 2.5 | +2.2% | 1.7 | +3.2% | 2.6 | +3.0% | +3.8% |
+| `pct(fil_risk_new) > 0.8` | 3 months | 236 | -2.4% | -3.3 | -2.8% | -4.0 | -2.4% | -3.3 | -2.1% | -2.7% |
+| `pct(iss_shares_1y) > 0.9` | 3 months | 321 | -7.4% | -3.4 | -5.9% | -3.2 | -4.1% | -2.7 | -9.7% | -5.2% |
+| `pct(shi_ratio) > 0.8` | month | 106 | -0.9% | -0.2 | +0.2% | 0.0 | +0.4% | 0.1 | -0.2% | -1.6% |
+| `growth(shi_ratio, 3) > 1 and shi_ratio > 5%` | 3 months | 101 | -7.2% | -2.2 | -8.0% | -2.9 | -6.9% | -2.5 | -11.3% | -3.1% |
+
+The first six repeat [Red flags](#red-flags), [Company filings](#company-filings),
+the issuance result under [Machine learning](#machine-learning) and
+[Short interest](#short-interest-finra); they differ by a few tenths because
+those compared with the average stock and these with the stocks that didn't
+meet the condition. The last is new, and shows what the page is for. Heavily
+shorted stocks as a group did nothing, but the two dozen a month whose short
+interest had doubled in three months lagged by 7% a year, mostly among
+companies under $2bn (-12%, t -3.0). It is also weaker in the second half of
+its eight years (t -0.7), and was one of a handful of ideas tried the same
+afternoon. That makes it worth recording and watching, not worth believing yet.
+
+### Findings
+
+Try enough conditions and one will look strong by chance. Three things guard
+against being fooled:
+
+- **Every look is counted.** Each different condition studied, from the tab, the
+  command line or Ask, is noted. A study says how often chance alone gives a
+  t-statistic that large, and how often as the best of the conditions looked at
+  since the last finding. That second figure is an upper limit, since conditions
+  tried one after another are related.
+- **Both halves are shown.** A pattern that lives in only half of its history
+  says so on the page.
+- **A finding is judged on what came after.** Recording one keeps the condition
+  exactly as it was, the result as it stood, the number of looks it was the best
+  of, and the last close in the data. The **Findings** page then shows the same
+  condition on month ends after that close only: months that could not have
+  shaped it. Unlike the [Track record](#track-record), these are worked out from
+  the lake each time, not stored; what is fixed is the condition and the date.
+
+A finding that stops working can be dropped. It stays in the record, marked, so
+that giving up is on the record too.
+
+```
+cg study run "flg_warnings >= 2" --horizon 1
+cg study run "ins_buyers_3m >= 3" --among "marketcap < 1000" --entered
+cg study run "pct(fil_risk_new) > 0.8" --save "risk rewrite" --note "from the filings study"
+cg study measures          # what a condition can use
+cg findings                # every finding: when found, and since
+cg findings show NAME
+cg findings looks          # the conditions looked at lately
+cg findings drop NAME
+```
+
+Findings live in `data/findings.db`. Like the portfolio and the track record,
+it can't be recomputed, so include it in backups.
 
 ## Research
 
@@ -1014,6 +1145,7 @@ call runs here, on the server, and only reads:
 |---|---|
 | `describe_tables`, `run_sql` | Look up columns; run one SELECT on the sandboxed lake (row cap, 30 s limit) |
 | `list_strategies`, `screen`, `backtest`, `list_backtests` | The research code; backtests are saved like any other run |
+| `list_measures`, `study`, `findings` | The [observatory](#observatory): what followed when stocks met a condition, and the findings recorded. A study is counted as a look |
 | `holdings`, `portfolio_risk`, `trade_list` | The portfolio code; a trade list is a calculation, never saved or traded |
 
 Each answer shows the SQL and tables behind it, the conversation's cost so far
@@ -1064,9 +1196,11 @@ updated in place whenever its instructions or tools change in
 | `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, scheduled favourites |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel, scheduled favourites |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
+| `cg study run "CONDITION"` / `measures` / `refresh` | What followed when stocks met a condition, against those that didn't |
+| `cg findings` / `show NAME` / `looks` / `drop NAME` | The findings recorded, and how each has done since it was found |
 | `cg strategies` | List strategies and their parameters |
 | `cg screen NAME` | Rank the universe on the latest close |
 | `cg backtest NAME [--start] [--end] [--set name=value]` | Backtest a strategy and save the run |

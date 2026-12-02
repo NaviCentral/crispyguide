@@ -202,6 +202,13 @@ def _current(data: Dataset, data_dir: Path) -> dict | None:
     return held if held.get("stamp") == stamp(data) else None
 
 
+def ready(data: Dataset, data_dir: Path) -> dict | None:
+    """Each measure's first month, if the panel on disk is current; None if it would
+    have to be built first."""
+    held = _current(data, data_dir)
+    return None if held is None else held.get("coverage", {})
+
+
 def refresh(data: Dataset, data_dir: Path, force: bool = False) -> bool:
     """Rebuild the panel on disk if the data, model or measures changed. True if rebuilt."""
     if not force and _current(data, data_dir) is not None:
