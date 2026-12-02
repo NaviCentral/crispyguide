@@ -263,6 +263,20 @@ class Dataset:
 
         return self._cached("rates", load)
 
+    def factor_returns(self) -> pd.DataFrame | None:
+        """Daily returns of the standard factors (mkt_rf, smb, hml, rmw, cma, mom)
+        and of T-bills (rf), from Kenneth French's data library, by date. None when
+        the lake has no factor_returns table. It ends a month or two ago."""
+        if "factor_returns" not in self.version:
+            return None
+
+        def load():
+            raw = self.query("SELECT * FROM factor_returns ORDER BY date")
+            raw["date"] = as_dates(raw["date"])
+            return raw.set_index("date")
+
+        return self._cached("factor_returns", load)
+
     def _earnings_events(self) -> pd.DataFrame:
         """Every results announcement of a candidate stock: ticker, row (the trading
         day of the announcement, as an index into the calendar; the next trading day

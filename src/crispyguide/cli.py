@@ -89,6 +89,28 @@ def cmd_macro(settings, args) -> int:
     return 0
 
 
+def cmd_factors(settings, args) -> int:
+    from . import french
+
+    try:
+        if args.update:
+            changed = french.refresh(settings, force=True)
+            print("factor returns: " + ("updated" if changed else "already up to date"))
+        table = french.summary(settings.lake)
+    except french.FrenchError as exc:
+        log.error("%s", exc)
+        return 1
+    a = table.attrs
+    print(f"Factor returns from Kenneth French's data library: {a['days']:,} days, "
+          f"{a['first']} to {a['last']}.\n")
+    since = f"a year since {a['since'].year}" if a["since"] else "a year"
+    print(f"{'':<8}{'':<15}{'latest year':>12}{since:>20}{'t':>7}")
+    for r in table.to_dict("records"):
+        print(f"{r['factor']:<8}{r['what']:<15}{r['latest year']:>12.1%}"
+              f"{r['a year since']:>20.1%}{r['t']:>7.1f}")
+    return 0
+
+
 def cmd_sample(settings, args) -> int:
     ingest.load_sample(settings)
     _print_checks(settings)
@@ -786,6 +808,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("macro", help="economic and market series from FRED: the latest of each")
     p.add_argument("--update", action="store_true", help="fetch them again (needs FRED_API_KEY)")
     p.set_defaults(fn=cmd_macro)
+
+    p = sub.add_parser("factors", help="the standard factor returns (size, value, momentum "
+                                       "...), from Kenneth French's data library")
+    p.add_argument("--update", action="store_true", help="fetch them again now")
+    p.set_defaults(fn=cmd_factors)
 
     p = sub.add_parser("rates", help="Treasury yields: the latest curve, from the U.S. Treasury")
     p.add_argument("--update", action="store_true", help="fetch what the Treasury has published")

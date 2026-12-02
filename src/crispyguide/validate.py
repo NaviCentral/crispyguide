@@ -10,6 +10,7 @@ from . import store
 from .store import quote
 
 MAX_STALE_DAYS = 5  # covers a long holiday weekend
+FACTORS_STALE_DAYS = 120  # French's files run a month or two behind; beyond this, look
 RATES_RANGE = (0.0, 25.0)  # percent a year: outside it, a yield is a mistake
 
 
@@ -81,6 +82,20 @@ def run(lake: Path) -> list[Check]:
                 Check("rates: plausible yields", sane, "fail",
                       f"3-month and 10-year yields run {low} to {high} percent; "
                       f"{missing:,} of {days:,} days lack one")
+            )
+
+        if "factor_returns" in tables:
+            latest = con.execute("SELECT max(date) FROM factor_returns").fetchone()[0]
+            age = (date.today() - latest).days if latest else None
+            checks.append(
+                Check(
+                    "factor_returns: fresh",
+                    age is not None and age <= FACTORS_STALE_DAYS,
+                    "warn",
+                    f"factor returns end {latest}" + (f", {age} days ago" if age is not None
+                                                      else "")
+                    + " (French's files run a month or two behind)",
+                )
             )
 
         if "macro" in tables:

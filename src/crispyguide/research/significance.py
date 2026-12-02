@@ -10,6 +10,9 @@ plausibly have produced:
   read into its having done so once.
 - alpha(): the return left after allowing for the strategy's exposure to SPY
   (its beta), with a t-statistic that allows for autocorrelation.
+- factor_alpha(): the same after allowing for the six standard factors as well
+  (size, value, profitability, investment, momentum): is the edge more than a
+  lean towards tilts an index fund sells cheaply?
 - best_of_many(): for a sweep of variants, the chance that each would look as
   good as it does if none had any edge. The best of hundreds always looks good,
   so each variant is compared with the best that luck alone produces across the
@@ -29,6 +32,9 @@ import numpy as np
 import pandas as pd
 
 TRADING_DAYS = 252
+MIN_FACTOR_DAYS = 252  # under a year of days, factor loadings say nothing useful
+FACTOR_NAMES = {"mkt_rf": "market", "smb": "size", "hml": "value", "rmw": "profitability",
+                "cma": "investment", "mom": "momentum"}  # the market first
 RESAMPLES = 2000
 DAILY_BLOCK = 21  # mean block length, in days
 MONTHLY_BLOCK = 3  # and in months
@@ -71,13 +77,10 @@ class Confidence:
         return d
 
 
-def alpha(daily: pd.DataFrame) -> tuple[float, float, float]:
-    """(alpha a year, beta, alpha's t-statistic) from regressing the strategy's daily
-    return over T-bills on SPY's. The t-statistic uses Newey-West standard errors."""
-    y = (daily["strategy"] - daily["risk_free"]).to_numpy()
-    x = (daily["benchmark"] - daily["risk_free"]).to_numpy()
+def _regress(design: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Least-squares coefficients and their t-statistics, with Newey-West standard
+    errors (they allow for autocorrelation and for volatility that clusters)."""
     n = len(y)
-    design = np.column_stack([np.ones(n), x])
     inverse = np.linalg.pinv(design.T @ design)
     coef = inverse @ design.T @ y
     scores = design * (y - design @ coef)[:, None]
@@ -86,9 +89,50 @@ def alpha(daily: pd.DataFrame) -> tuple[float, float, float]:
     for lag in range(1, lags + 1):
         cross = scores[lag:].T @ scores[:-lag]
         middle += (1 - lag / (lags + 1)) * (cross + cross.T)
-    variance = (inverse @ middle @ inverse)[0, 0]
-    t = coef[0] / math.sqrt(variance) if variance > 0 else math.nan
-    return float(coef[0] * TRADING_DAYS), float(coef[1]), float(t)
+    variance = np.diag(inverse @ middle @ inverse)
+    t = np.array([c / math.sqrt(v) if v > 0 else math.nan for c, v in zip(coef, variance)])
+    return coef, t
+
+
+def alpha(daily: pd.DataFrame) -> tuple[float, float, float]:
+    """(alpha a year, beta, alpha's t-statistic) from regressing the strategy's daily
+    return over T-bills on SPY's. The t-statistic uses Newey-West standard errors."""
+    y = (daily["strategy"] - daily["risk_free"]).to_numpy()
+    x = (daily["benchmark"] - daily["risk_free"]).to_numpy()
+    coef, t = _regress(np.column_stack([np.ones(len(y)), x]), y)
+    return float(coef[0] * TRADING_DAYS), float(coef[1]), float(t[0])
+
+
+def factor_alpha(daily: pd.DataFrame, factors: pd.DataFrame | None) -> dict | None:
+    """What is left of a strategy's return after its lean towards the standard
+    factors. `factors` holds each factor's daily return and `rf`, the T-bill's
+    (Dataset.factor_returns()).
+
+    Returns alpha a year and its t-statistic, each factor's loading and
+    t-statistic, the share of the strategy's daily moves the factors explain,
+    and, for a like-for-like comparison, the alpha after the market factor
+    alone over the same days. The days are those both have: the factor files
+    run a month or two behind. None without a year of them.
+    """
+    if factors is None:
+        return None
+    names = [c for c in FACTOR_NAMES if c in factors.columns]
+    both = daily[["strategy"]].join(factors, how="inner").dropna()
+    if len(both) < MIN_FACTOR_DAYS:
+        return None
+    y = (both["strategy"] - both["rf"]).to_numpy()
+    design = np.column_stack([np.ones(len(y)), both[names].to_numpy()])
+    coef, t = _regress(design, y)
+    left = y - design @ coef
+    market, market_t = _regress(design[:, :2], y)
+    return {
+        "from": str(both.index[0].date()), "to": str(both.index[-1].date()), "days": len(both),
+        "alpha": float(coef[0] * TRADING_DAYS), "alpha_t": float(t[0]),
+        "market_alpha": float(market[0] * TRADING_DAYS), "market_alpha_t": float(market_t[0]),
+        "loadings": {name: float(c) for name, c in zip(names, coef[1:])},
+        "loading_t": {name: float(v) for name, v in zip(names, t[1:])},
+        "explained": float(1 - left.var() / y.var()) if y.var() > 0 else math.nan,
+    }
 
 
 def bootstrap(daily: pd.DataFrame, resamples: int = RESAMPLES, block: int = DAILY_BLOCK,
@@ -200,4 +244,22 @@ def describe(confidence: dict) -> list[str]:
         f"Alpha, after allowing for its beta of {confidence['beta']:.2f}: "
         f"{confidence['alpha']:+.1%} a year, t-statistic {confidence['alpha_t']:.1f} "
         "(above 2 is conventionally significant).",
+        *describe_factors(confidence.get("factors")),
+    ]
+
+
+def describe_factors(factors: dict | None) -> list[str]:
+    """The factor attribution in a sentence or two; nothing without one."""
+    if not factors:
+        return []
+    names = [FACTOR_NAMES.get(name, name) for name in factors["loadings"]]
+    leans = ", ".join(f"{FACTOR_NAMES.get(name, name)} {value:+.2f}"
+                      for name, value in factors["loadings"].items())
+    return [
+        f"Alpha after the {len(names)} standard factors ({', '.join(names)}), "
+        f"{factors['from'][:7]} to {factors['to'][:7]}: {factors['alpha']:+.1%} a year, "
+        f"t-statistic {factors['alpha_t']:.1f}; after the market alone over the same days, "
+        f"{factors['market_alpha']:+.1%}, t-statistic {factors['market_alpha_t']:.1f}.",
+        f"Its leans (the return it picks up per unit of each factor's): {leans}. Together "
+        f"they explain {factors['explained']:.0%} of its daily moves.",
     ]

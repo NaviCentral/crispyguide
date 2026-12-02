@@ -5,7 +5,7 @@ import pytest
 import requests
 from synthetic import DATES, build_lake, synthetic_tables
 
-from crispyguide import config, fred, ingest, rates, store, validate
+from crispyguide import config, fred, french, ingest, rates, store, validate
 
 KEY = "abcdef0123456789abcdef0123456789"
 OPEN = "9999-12-31"
@@ -187,6 +187,7 @@ def test_the_daily_update_uses_fred_only_when_there_is_a_key(tmp_path, monkeypat
     called = []
     monkeypatch.setattr(ingest, "_client", lambda settings: None)
     monkeypatch.setattr(rates, "refresh", lambda settings: called.append("rates"))
+    monkeypatch.setattr(french, "refresh", lambda settings: None)
     monkeypatch.setattr(fred, "refresh", lambda settings: called.append("fred"))
     assert ingest.refresh_all(settings_for(tmp_path, key=None)) == []
     assert called == ["rates"]

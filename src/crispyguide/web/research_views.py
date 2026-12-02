@@ -9,7 +9,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from crispyguide.research import backtest, runs, strategies, sweep
+from crispyguide.research import backtest, runs, significance, strategies, sweep
 from crispyguide.research.data import RISK_FREE, Dataset, data_version
 from crispyguide.web import charts
 
@@ -326,6 +326,27 @@ def _show_confidence(meta: dict) -> None:
         f"{conf['alpha']:+.1%} a year with a t-statistic of {conf['alpha_t']:.1f} "
         "(above 2 is conventionally significant)."
     )
+    factors = conf.get("factors")
+    if factors:
+        names = significance.FACTOR_NAMES
+        st.markdown("**Is it more than known tilts?**")
+        st.dataframe(pd.DataFrame({
+            "Factor": [names.get(k, k).capitalize() for k in factors["loadings"]],
+            "Lean": [f"{v:+.2f}" for v in factors["loadings"].values()],
+            "t-statistic": [f"{factors['loading_t'][k]:.1f}" for k in factors["loadings"]],
+        }), hide_index=True)
+        st.caption(
+            f"After allowing for its lean towards the standard factors, its alpha is "
+            f"**{factors['alpha']:+.1%}** a year with a t-statistic of "
+            f"{factors['alpha_t']:.1f}; after the market alone over the same days "
+            f"({factors['from'][:7]} to {factors['to'][:7]}) it is "
+            f"{factors['market_alpha']:+.1%} (t-statistic {factors['market_alpha_t']:.1f}). "
+            f"A lean is the return the strategy picks up for each 1% the factor makes; "
+            f"together the factors explain {factors['explained']:.0%} of its daily moves. "
+            "The factors are Kenneth French's: small companies over big, cheap over dear, "
+            "profitable over unprofitable, slow-growing over fast-growing, and the past "
+            "year's winners over its losers."
+        )
 
 
 # ---------------------------------------------------------------- sweeps

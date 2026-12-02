@@ -301,6 +301,9 @@ def run(strategy, data: Dataset, start=None, end=None, analyse: bool = True) -> 
             result.quantiles, result.quantile_summary, result.ic_summary = analysis
     if len(daily) >= MIN_DAYS_FOR_CONFIDENCE:
         result.confidence = significance.bootstrap(daily).as_dict()
+        factors = significance.factor_alpha(daily, data.factor_returns())
+        if factors:
+            result.confidence["factors"] = factors
     return result
 
 

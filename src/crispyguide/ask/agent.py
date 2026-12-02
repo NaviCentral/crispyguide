@@ -68,6 +68,11 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
   yield_4m for recent years). Some maturities have gaps (no 1-month before August
   2001, no 30-year from 2002 to 2006). The yield curve is inverted when yield_10y is
   below yield_3m. Not every lake has this table.
+- factor_returns: daily returns of the standard academic factors, from Kenneth
+  French's data library, one row per day since July 1963, as decimals: mkt_rf (the US
+  stock market less T-bills), smb (small companies less big), hml (value), rmw
+  (profitability), cma (investment), mom (momentum) and rf (T-bills). It ends a
+  month or two ago. Not every lake has this table.
 - macro: economic and market series from FRED, one row per published value:
   series, date (the day, week ending or month beginning the figure is for), value,
   known_from, known_until (NULL for the value that stands today), date_estimated.
