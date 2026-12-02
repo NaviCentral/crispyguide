@@ -38,7 +38,7 @@ LABELS = {
     "part": "Part",
     "beats_cash": "Beats T-bills",
     "carry": "Yield over T-bills",
-    "stand_aside": "Stands aside (curve inverted)",
+    "stand_aside": "Stands aside (a filter is on)",
 }
 PERCENT = {"target", "weight", "momentum", "mom_12_1", "earnings_yield", "gross_profitability",
            "bought_share", "carry"}
@@ -367,6 +367,7 @@ PRESETS = {
     "standard": "what it picks (the standard grid)",
     "construction": "how picks become a portfolio (veto, limits, sizing, volatility target)",
     "rates": "what Treasury yields add (bond carry, the yield-curve filter)",
+    "macro": "what economic data adds (the credit-stress and unemployment filters)",
 }
 
 

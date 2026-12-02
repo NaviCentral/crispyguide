@@ -120,7 +120,20 @@ RATES_GRIDS = {
         "curve_filter": ["false", "true"],
     },
 }
-GRIDS = {"standard": DEFAULT_GRIDS, "construction": CONSTRUCTION_GRIDS, "rates": RATES_GRIDS}
+# What the economic filters add, around the same sizes and lookbacks. The thresholds
+# were chosen by how often each filter is on, before any backtest: credit at 0.5,
+# 0.75 and 1 point for 28%, 14% and 7% of days since 1999; jobs at 0.3, 0.5 (the
+# Sahm rule) and 0.7 for 26%, 17% and 15%.
+MACRO_GRIDS = {
+    "etf-rotation": {
+        "top_n": ["3", "4", "5"],
+        "lookback_months": ["3,6,12", "6", "6,12"],
+        "credit_filter": ["0", "0.5", "0.75", "1"],
+        "jobs_filter": ["0", "0.3", "0.5", "0.7"],
+    },
+}
+GRIDS = {"standard": DEFAULT_GRIDS, "construction": CONSTRUCTION_GRIDS, "rates": RATES_GRIDS,
+         "macro": MACRO_GRIDS}
 
 
 def grid_for(strategy: str, preset: str = "standard") -> dict[str, list[str]] | None:

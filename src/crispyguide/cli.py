@@ -237,8 +237,12 @@ def cmd_screen(settings, args) -> int:
     from .research.data import Dataset
 
     strategy = _strategy(args)
-    date, table, weights = backtest.screen(strategy, Dataset(settings.lake))
+    data = Dataset(settings.lake)
+    date, table, weights = backtest.screen(strategy, data)
     print(f"{strategy.title} as of the close on {date.date()}: {len(table)} eligible\n")
+    note = strategy.status(data) if hasattr(strategy, "status") else None
+    if note:
+        print(note + "\n")
     columns = [c for c in strategy.display_columns if c in table.columns and c != "rank"]
     with_weights = table.assign(target=weights.reindex(table.index))
     print(with_weights.head(args.rows)[["rank", "target", *columns]].to_string(
@@ -848,7 +852,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--start", metavar="YYYY-MM-DD")
     a.add_argument("--end", metavar="YYYY-MM-DD")
     a.add_argument("--workers", type=int, help="parallel processes (default: by core count)")
-    a.add_argument("--preset", choices=("standard", "construction", "rates"),
+    a.add_argument("--preset", choices=("standard", "construction", "rates", "macro"),
                    default="standard",
                    help="which built-in grid: standard varies what is picked; construction "
                         "varies the veto, sector limits, sizing and volatility target; "

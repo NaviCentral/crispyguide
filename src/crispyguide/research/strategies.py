@@ -366,9 +366,15 @@ ETF_UNIVERSES = {
 # T-bills is what it earns if nothing else changes (its "carry"). The corporate fund
 # yields more than this, by a credit spread the Treasury curve doesn't show.
 BOND_YIELDS = {"TLT": "yield_20y", "IEF": "yield_7y", "LQD": "yield_10y"}
-# Funds that hold shares, which the curve filter steps away from.
+# Funds that hold shares, which the curve and jobs filters step away from.
 STOCK_FUNDS = frozenset({"SPY", "QQQ", "IWM", "EFA", "EEM", "VNQ", *ETF_UNIVERSES["sectors"]})
+# The credit filter steps away from those and from the corporate bond funds, which
+# lose directly when spreads widen.
+CREDIT_FUNDS = STOCK_FUNDS | {"LQD", "HYG"}
 CURVE = ("yield_10y", CASH_YIELD)  # inverted when the first yields less than the second
+# Unemployment is published to one decimal and its averages are thirds of those: a
+# rise of exactly 0.5 must not miss the threshold by a rounding error.
+EPSILON = 1e-9
 
 
 @dataclass(frozen=True)
@@ -402,6 +408,23 @@ class EtfRotationParams:
         "While the 10-year Treasury yields less than the 3-month (an inverted curve, which "
         f"has come before recessions), hold T-bills ({RISK_FREE}) in place of any stock fund.",
     )
+    credit_filter: float = param(
+        0.0,
+        "While corporate bonds' yield over Treasuries (the Baa spread, averaged over a "
+        "month) is at least this many percentage points above its low of the past year, "
+        f"hold T-bills ({RISK_FREE}) in place of any stock or corporate bond fund (0 = off; "
+        "at 0.5 it has been on a little over a quarter of the time, at 1 in the worst "
+        "episodes only). Needs the FRED data.",
+        step=0.25,
+    )
+    jobs_filter: float = param(
+        0.0,
+        "While the unemployment rate's 3-month average, as published at the time, is at "
+        "least this many points above its low of the past year, hold T-bills "
+        f"({RISK_FREE}) in place of any stock fund (0 = off; 0.5 is the Sahm rule, which "
+        "has come early in every recession since 1970). Needs the FRED data.",
+        step=0.1,
+    )
     rebalance: str = param("monthly", "How often to rebalance.", choices=("monthly", "weekly"))
     cost_bps: float = param(5.0, "Trading cost per side in basis points of the amount traded.")
     weighting: str = weighting_param()
@@ -431,9 +454,12 @@ class EtfRotation:
         self.warmup = max(self.params.lookback_months) * MONTH
         returns = tuple(f"return_{m}m" for m in sorted(self.params.lookback_months))
         self.uses_rates = bool(self.params.carry) or self.params.curve_filter
+        # The filters that can send a pick to T-bills whatever its momentum.
+        self.stands_aside = bool(self.params.curve_filter or self.params.credit_filter
+                                 or self.params.jobs_filter)
         self.display_columns = (
             "rank", "name", *returns, *(("carry",) if self.params.carry else ()), "score",
-            "beats_cash", *(("stand_aside",) if self.params.curve_filter else ()),
+            "beats_cash", *(("stand_aside",) if self.stands_aside else ()),
         )
 
     def prices(self, data: Dataset) -> pd.DataFrame:
@@ -446,6 +472,9 @@ class EtfRotation:
         if self.uses_rates and rates is None:
             raise ValueError("carry and curve_filter need Treasury yields, and the lake has "
                              "no rates table: run `cg rates --update`")
+        # Both fail with what to do about it when the lake has no FRED data.
+        credit = data.credit_stress() if self.params.credit_filter else None
+        jobs = data.jobless_rise() if self.params.jobs_filter else None
         tables = {}
         for date in dates:
             i = data.calendar.get_loc(date)
@@ -476,12 +505,52 @@ class EtfRotation:
                 continue
             table.insert(0, "name", names.reindex(table.index))
             table["beats_cash"] = table["score"] > cash_score
-            if self.params.curve_filter:
-                inverted = bool(curve[CURVE[0]] < curve[CURVE[1]])  # unknown counts as not
-                table["stand_aside"] = inverted & table.index.isin(STOCK_FUNDS)
+            if self.stands_aside:
+                # A reading that isn't known counts as no reason to stand aside.
+                aside = pd.Series(False, index=table.index)
+                if self.params.curve_filter and curve[CURVE[0]] < curve[CURVE[1]]:
+                    aside |= table.index.isin(STOCK_FUNDS)
+                if credit is not None and credit[date] >= self.params.credit_filter - EPSILON:
+                    aside |= table.index.isin(CREDIT_FUNDS)
+                if jobs is not None and jobs[date] >= self.params.jobs_filter - EPSILON:
+                    aside |= table.index.isin(STOCK_FUNDS)
+                table["stand_aside"] = aside
             table["rank"] = table["score"].rank(ascending=False, method="first").astype(int)
             tables[date] = table.sort_values("rank")
         return tables
+
+    def status(self, data: Dataset) -> str | None:
+        """Where each filter in use stands at the latest close."""
+        if not self.stands_aside:
+            return None
+        date, notes = data.calendar[-1], []
+
+        def verdict(on: bool, funds: str) -> str:
+            return f"so {funds} stand aside" if on else "so nothing stands aside"
+
+        if self.params.curve_filter:
+            long, short = (data.rates().loc[date, column] for column in CURVE)
+            known = pd.notna(long) and pd.notna(short)
+            notes.append(
+                f"Curve: the 10-year yields {long:.2f}% and the 3-month {short:.2f}%, "
+                + verdict(long < short, "stock funds") if known
+                else "Curve: the latest Treasury yields aren't known")
+        for name, setting, reading, funds in (
+            ("Credit: the Baa spread's monthly average", self.params.credit_filter,
+             data.credit_stress, "stock and corporate bond funds"),
+            ("Jobs: the unemployment rate's 3-month average", self.params.jobs_filter,
+             data.jobless_rise, "stock funds"),
+        ):
+            if not setting:
+                continue
+            value = reading()[date]
+            if pd.isna(value):
+                notes.append(f"{name} isn't known")
+                continue
+            notes.append(f"{name} is {max(value, 0.0):.2f} points above its low of the past "
+                         f"year (the filter acts at {setting:g}), "
+                         + verdict(value >= setting - EPSILON, funds))
+        return ". ".join(notes) + "."
 
     def select(self, table: pd.DataFrame, previous: pd.Index) -> pd.Series:
         picks = table.head(self.params.top_n)
@@ -489,7 +558,7 @@ class EtfRotation:
         weights: dict[str, float] = {}
         for ticker, row in picks.iterrows():
             to_cash = (self.params.cash_filter and not row["beats_cash"]) or (
-                self.params.curve_filter and row["stand_aside"])
+                self.stands_aside and row["stand_aside"])
             held = RISK_FREE if to_cash else ticker
             weights[held] = weights.get(held, 0.0) + weight
         # Fewer eligible funds than top_n: the empty slots are cash too.

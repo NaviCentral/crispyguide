@@ -51,6 +51,17 @@ EARNINGS_EVENT = "22"
 EARNINGS_WINDOW = (1, 1)  # trading days before and after the announcement day
 EARNINGS_FRESH_DAYS = 63  # trading days an announcement's reaction counts for
 QUARTER_FRESH_DAYS = 135  # calendar days a quarterly filing counts as the latest
+# What the rotation's economic filters read (Dataset.credit_stress, jobless_rise).
+CREDIT_SPREAD = "BAA10Y"  # Moody's Baa corporate bond yield less the 10-year Treasury
+SPREAD_AVERAGE = 21  # trading days a spread is averaged over: one day's jump doesn't count
+SPREAD_YEAR = 252  # trading days its low is taken over
+SPREAD_STALE_DAYS = 10  # a spread older than this many days counts as missing
+JOBLESS_RATE = "UNRATE"
+JOBLESS_AVERAGE = 3  # months the unemployment rate is averaged over, as in the Sahm rule
+JOBLESS_YEAR = 12  # months before the latest that its low is taken over
+# The latest month reported began longer ago than this: missing. A report is normally
+# 5 to 9 weeks behind the start of its month; the 2025 shutdown left it 16 behind.
+JOBLESS_STALE_DAYS = 125
 FILING_MEASURES = ("risk_cosine", "risk_jaccard", "risk_semantic", "risk_new_share",
                    "risk_dropped_share", "risk_length_change", "sim_cosine", "mdna_cosine")
 
@@ -442,6 +453,53 @@ class Dataset:
         published = when.reindex(both).ffill().reindex(self.calendar)
         age = (pd.Series(self.calendar, index=self.calendar) - published).dt.days
         return value.where(age <= max_age_days)
+
+    def credit_stress(self) -> pd.Series:
+        """How far corporate bonds' yield over Treasuries stands above its low of the
+        past year, in percentage points, at each close: the Baa spread's average over
+        the past month less the lowest such average of the past year. Spreads widen
+        when lenders grow afraid of defaults. A day's spread is published the next
+        morning, so a close has the spreads up to the day before. Missing until half
+        a year of them is held."""
+
+        def load():
+            spread = self.macro(CREDIT_SPREAD, max_age_days=SPREAD_STALE_DAYS)
+            average = spread.rolling(SPREAD_AVERAGE, min_periods=SPREAD_AVERAGE * 2 // 3).mean()
+            return average - average.rolling(SPREAD_YEAR, min_periods=SPREAD_YEAR // 2).min()
+
+        return self._cached("credit_stress", load)
+
+    def jobless_rise(self) -> pd.Series:
+        """How far the unemployment rate stands above its low of the past year, in
+        percentage points, at each close: its average over the latest three months
+        less the lowest such average of the twelve months before. At 0.5 or more
+        this is the Sahm rule, which has come early in every US recession since 1970.
+
+        It is worked out from the figures as they were published at the time, which
+        is what makes it usable: revised figures show a recession starting sooner
+        than anyone could see it. Missing until most of a year of figures was out, and
+        while the latest month reported is more than JOBLESS_STALE_DAYS old."""
+
+        def reading(day):
+            # A month that was never reported (October 2025) stays a gap.
+            rate = self.macro_asof(JOBLESS_RATE, day).resample("MS").last()
+            average = rate.rolling(JOBLESS_AVERAGE, min_periods=JOBLESS_AVERAGE - 1).mean()
+            before = average.iloc[-JOBLESS_YEAR - 1 : -1]
+            enough = before.notna().sum() >= JOBLESS_YEAR * 3 // 4
+            return {"rise": average.iloc[-1] - before.min() if enough else np.nan,
+                    "month": rate.index[-1]}
+
+        def load():
+            # The figures change only on the days something is published.
+            days = pd.DatetimeIndex(self._macro_rows(JOBLESS_RATE)["known_from"].unique())
+            days = days.sort_values()
+            readings = pd.DataFrame([reading(day) for day in days], index=days)
+            both = days.union(self.calendar)
+            held = readings.reindex(both).ffill().reindex(self.calendar)
+            age = (self.calendar - pd.DatetimeIndex(held["month"])).days
+            return held["rise"].astype(float).where(age <= JOBLESS_STALE_DAYS)
+
+        return self._cached("jobless_rise", load)
 
     def cash_returns(self) -> pd.Series | None:
         """What T-bills earned each trading day, modelled: the 3-month Treasury yield
