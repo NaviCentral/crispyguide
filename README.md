@@ -574,8 +574,24 @@ strategies do: Screener, Backtest, trade lists and Ask.
 (`features.CANDIDATES`). Every training run builds it, trains the main model
 once more with it added, and reports the month-by-month difference in ranking
 skill (`What the ... signals would add`), but the models that rank stocks don't
-use it until it has shown it helps. The insider signals are on trial: over 219
-months XGBoost's mean IC was 0.029 with them and 0.032 without.
+use it until it has shown it helps. Four groups are on trial:
+
+| Group | What it is | XGBoost's mean IC with it | Without | Months | t of the gain |
+|---|---|---|---|---|---|
+| Insider | Insiders' open-market buying and selling | 0.029 | 0.032 | 219 | -0.6 |
+| Earnings | The move around the latest results announcement; the change in quarterly earnings on a year earlier | 0.041 | 0.041 | 309 | -0.7 |
+| Issuance | Growth in shares outstanding over one and three years, splits taken out | 0.043 | 0.041 | 309 | 1.0 |
+| Filings | How much the annual report's risk factors were rewritten | | | | waiting for the full corpus |
+
+Issuance shows why the test is "what does it add" and not "does it work". Ranked
+by it alone, the stocks that issued the most shares lagged those that bought the
+most back by 8% a year since 1999 (mean IC -0.030, t -4.5, as strong after 2016 as
+before): as good as the best single input the models have. But the models
+already see most of it through asset growth, earnings yield and volatility, the
+company that prints shares being usually the one that loses money and grows its
+balance sheet. Added to them it lifts the mean IC by 0.001, which is not
+distinguishable from nothing. The reaction to results has carried no signal on
+its own in this universe of larger, liquid stocks since 2004 (mean IC 0.002).
 
 Train on friday's GPU and install the models on haruhi, from PowerShell on the
 dev machine, about once a month once a new month's returns are in:

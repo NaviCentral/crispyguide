@@ -86,7 +86,9 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # of fifths found the biggest rewriters lagging, and this is where that is tested.
 # The earnings signals (stocks keep drifting the way they moved on their results) and
 # the issuance signals (companies that issue shares lag, those that buy back lead)
-# are among the best documented effects, and new here: on trial like the rest.
+# are among the best documented effects. Tested over 309 months in December 2026:
+# earnings left XGBoost's mean IC at 0.041, and issuance moved it to 0.043 (t 1.0).
+# Issuance is strong alone (IC -0.030, t -4.5), but the other inputs already carry it.
 CANDIDATES = ("insider", "filings", "earnings", "issuance")
 
 
