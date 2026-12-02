@@ -33,7 +33,8 @@ from . import measures
 
 log = logging.getLogger(__name__)
 
-BUILD = 1
+BUILD = 2
+LONER = -1  # the group of a stock that moves with none
 WINDOW = 252  # trading days of returns that "moves with" is measured over
 MIN_DAYS = 200  # of them a stock needs
 WEEKS = 156  # weekly returns that "responds to" is measured over
@@ -193,14 +194,15 @@ def build(data: Dataset, panel: measures.Panel) -> dict:
         stocks["like_before"] = None
     z = z.loc[stocks.index]
     labels, close, _ = kmeans(z.to_numpy(dtype=np.float32), min(GROUPS, max(len(z) // 8, 1)))
-    stocks["group"], stocks["group_fit"] = labels, close
+    # A stock too loosely tied to the nearest group's common move is in no group.
+    stocks["group"], stocks["group_fit"] = np.where(close >= MIN_FIT, labels, LONER), close
     stocks["unlike"] = (stocks["like"].notna() & (stocks["like"] != stocks["sector"])
                         & (stocks["like_fit"] - stocks["own_fit"].fillna(-1) >= MARGIN))
     stocks["changed"] = (stocks["like"].notna() & stocks["like_before"].notna()
                          & (stocks["like"] != stocks["like_before"]))
 
     rows = []
-    for number, members in stocks.groupby("group"):
+    for number, members in stocks[stocks["group"] != LONER].groupby("group"):
         sectors = members["sector"].value_counts(normalize=True)
         industries = members["industry"].value_counts().head(3)
         largest = members.sort_values("marketcap", ascending=False).head(8)
@@ -209,7 +211,9 @@ def build(data: Dataset, panel: measures.Panel) -> dict:
                      "industries": ", ".join(industries.index),
                      "fit": float(members["group_fit"].mean()),
                      "largest": ", ".join(largest.index)})
-    groups = pd.DataFrame(rows).sort_values("fit", ascending=False, ignore_index=True)
+    groups = pd.DataFrame(rows, columns=["group", "stocks", "sector", "sector_share",
+                                         "industries", "fit", "largest"])
+    groups = groups.sort_values("fit", ascending=False, ignore_index=True)
 
     moves = drivers(data)
     weekly = prices.resample("W-FRI").last().pct_change(fill_method=None).reindex(moves.index)
@@ -301,9 +305,9 @@ def one(links: Links, ticker: str) -> dict:
     row = links.stocks[links.stocks["ticker"] == ticker].iloc[0].to_dict()
     responds = links.responds[(links.responds["kind"] == "stock")
                               & (links.responds["name"] == ticker)]
-    group = links.groups[links.groups["group"] == row["group"]].iloc[0].to_dict()
+    group = links.groups[links.groups["group"] == row["group"]]
     return {"row": row, "peers": near, "responds": responds.drop(columns=["kind", "name"]),
-            "group": group}
+            "group": group.iloc[0].to_dict() if len(group) else None}
 
 
 def sector_responses(links: Links) -> pd.DataFrame:
@@ -317,14 +321,16 @@ def sector_responses(links: Links) -> pd.DataFrame:
 
 
 def most(links: Links, driver: str, count: int = 15) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """The stocks that have gone most with a driver, and most against it."""
+    """The stocks that have gone most with a driver, and most against it, among those
+    whose link to it stands out from chance (a t of 2 or more either way)."""
     if driver not in DRIVERS:
         raise ValueError(f"the drivers are {', '.join(DRIVERS)}")
-    r = links.responds[(links.responds["kind"] == "stock") & (links.responds["driver"] == driver)]
+    r = links.responds[(links.responds["kind"] == "stock") & (links.responds["driver"] == driver)
+                       & (links.responds["t"].abs() >= 2)]
     r = r.merge(links.stocks[["ticker", "name", "sector"]], left_on="name", right_on="ticker",
                 suffixes=("_", ""))[["ticker", "name", "sector", "effect", "t"]]
-    return (r.sort_values("effect", ascending=False).head(count),
-            r.sort_values("effect").head(count))
+    return (r[r["effect"] > 0].sort_values("effect", ascending=False).head(count),
+            r[r["effect"] < 0].sort_values("effect").head(count))
 
 
 def describe(links: Links, ticker: str) -> list[str]:
@@ -344,9 +350,12 @@ def describe(links: Links, ticker: str) -> list[str]:
     before = row.get("like_before")
     if isinstance(before, str) and isinstance(row["like"], str) and before != row["like"]:
         lines.append(f"A year earlier it traded most like {before}.")
-    lines.append(f"It sits in a group of {group['stocks']} stocks that move together, mostly "
-                 f"{group['sector']} ({group['sector_share']:.0%}): {group['industries']}. "
-                 f"The largest: {group['largest']}.")
+    if group is None:
+        lines.append("It moves with no group of stocks in particular.")
+    else:
+        lines.append(f"It sits in a group of {group['stocks']} stocks that move together, "
+                     f"mostly {group['sector']} ({group['sector_share']:.0%}): "
+                     f"{group['industries']}. The largest: {group['largest']}.")
     near = found["peers"].head(5)
     lines.append("Closest company: " + ", ".join(
         f"{r.ticker} ({r.correlation:.2f})" for r in near.itertuples()) + ".")

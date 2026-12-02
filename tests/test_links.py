@@ -115,8 +115,9 @@ def test_connections_are_built_kept_and_read_from_every_side(tmp_path, monkeypat
     held = links.load(data, tmp_path)
     assert links.ready(data, tmp_path) and len(held.stocks) == len(held.z) > 20
     assert np.allclose((held.z ** 2).sum(axis=1), 1.0, atol=1e-4)
-    assert held.stocks["group"].nunique() == len(held.groups) and held.groups["stocks"].sum() == len(
-        held.stocks)
+    grouped = held.stocks[held.stocks["group"] != links.LONER]
+    assert grouped["group"].nunique() == len(held.groups)
+    assert held.groups["stocks"].sum() == len(grouped) and (grouped["group_fit"] >= 0.3).all()
     assert set(held.meta["typical"]) == {"market", "gold"}  # what this lake has
     assert set(held.responds["kind"]) == {"sector", "stock"}
     near = links.peers(held, "S01", 4)
@@ -124,11 +125,13 @@ def test_connections_are_built_kept_and_read_from_every_side(tmp_path, monkeypat
     assert near["correlation"].is_monotonic_decreasing
     lines = " ".join(links.describe(held, "s01"))
     assert lines.startswith("S01 (Stock 1, Healthcare): over the past 252 trading days")
-    assert "Closest company:" in lines and "It sits in a group of" in lines
+    assert "Closest company:" in lines and ("It sits in a group of" in lines
+                                            or "It moves with no group" in lines)
     table = links.sector_responses(held)
     assert list(table.columns) == ["sector", "market", "gold", "t_market", "t_gold"]
     up, down = links.most(held, "gold", 5)
-    assert len(up) == len(down) == 5 and up["effect"].iloc[0] >= down["effect"].iloc[0]
+    assert (up["effect"] > 0).all() and (down["effect"] < 0).all()
+    assert (up["t"] >= 2).all() and (down["t"] <= -2).all()
     with pytest.raises(ValueError, match="XYZ isn't among"):
         links.one(held, "xyz")
     with pytest.raises(ValueError, match="the drivers are"):
@@ -181,7 +184,7 @@ def test_the_connections_tab_shows_groups_and_a_stock(tmp_path, monkeypatch):
     assert not at.exception
     assert (tmp_path / "observatory" / "links-stocks.parquet").exists()
     groups = next(t.value for t in at.dataframe if "sector_share" in t.value.columns)
-    assert groups["stocks"].sum() >= 20
+    assert groups["stocks"].sum() <= 30
     assert any("Weekly returns over" in c.value for c in at.caption)
     at.text_input(key="links.ticker").set_value("S01").run()
     assert not at.exception
