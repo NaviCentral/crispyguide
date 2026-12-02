@@ -11,6 +11,7 @@ from .store import quote
 
 MAX_STALE_DAYS = 5  # covers a long holiday weekend
 FACTORS_STALE_DAYS = 120  # French's files run a month or two behind; beyond this, look
+SHORT_STALE_DAYS = 40  # a settlement date is published within four weeks of the one before
 RATES_RANGE = (0.0, 25.0)  # percent a year: outside it, a yield is a mistake
 
 
@@ -82,6 +83,19 @@ def run(lake: Path) -> list[Check]:
                 Check("rates: plausible yields", sane, "fail",
                       f"3-month and 10-year yields run {low} to {high} percent; "
                       f"{missing:,} of {days:,} days lack one")
+            )
+
+        if "short_interest" in tables:
+            latest = con.execute("SELECT max(settlement) FROM short_interest").fetchone()[0]
+            age = (date.today() - latest).days if latest else None
+            checks.append(
+                Check(
+                    "short_interest: fresh",
+                    age is not None and age <= SHORT_STALE_DAYS,
+                    "warn",
+                    f"latest short interest is for {latest}"
+                    + (f", {age} days ago" if age is not None else ""),
+                )
             )
 
         if "factor_returns" in tables:

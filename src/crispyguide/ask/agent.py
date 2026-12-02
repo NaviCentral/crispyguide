@@ -72,6 +72,11 @@ The data lake (DuckDB SQL through run_sql; describe_tables lists every column):
   yield_4m for recent years). Some maturities have gaps (no 1-month before August
   2001, no 30-year from 2002 to 2006). The yield curve is inverted when yield_10y is
   below yield_3m. Not every lake has this table.
+- short_interest: shares sold short in each security, from FINRA, twice a month
+  since the end of 2017: settlement (the 15th and the month end, published seven
+  business days later), symbol (as traded on that date, without a share class's dot:
+  BRKB), market, short_interest (shares), avg_daily_volume, days_to_cover. Not every
+  lake has this table.
 - factor_returns: daily returns of the standard academic factors, from Kenneth
   French's data library, one row per day since July 1963, as decimals: mkt_rf (the US
   stock market less T-bills), smb (small companies less big), hml (value), rmw

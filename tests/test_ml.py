@@ -64,6 +64,14 @@ def rewrite_after(tables, cutoff):
         new["accession"] = new["accession"].str[:-1] + tag
         new["risk_cosine"], new["risk_new_share"] = 0.2, 0.9 - new["cik"] / 1e5
         tables["filing_changes"] = pd.concat([tables["filing_changes"], new])
+    # Short interest for the last few settlement dates, which FINRA hadn't published
+    # by the cutoff, comes out ten times higher; so does one for the cutoff itself.
+    shorts = tables["short_interest"].copy()
+    unpublished = shorts["settlement"] > cutoff - pd.Timedelta(days=9)
+    shorts.loc[unpublished, "short_interest"] *= 10
+    today = shorts[shorts["settlement"] == shorts["settlement"].max()].assign(settlement=cutoff)
+    tables["short_interest"] = pd.concat([shorts, today]).drop_duplicates(
+        ["settlement", "symbol"], keep="last")
     return tables
 
 

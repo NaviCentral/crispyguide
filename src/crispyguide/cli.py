@@ -111,6 +111,27 @@ def cmd_factors(settings, args) -> int:
     return 0
 
 
+def cmd_short(settings, args) -> int:
+    from . import finra
+
+    try:
+        if args.update:
+            changed = finra.refresh(settings)
+            print("short interest: " + ("updated" if changed else "already up to date"))
+        info, rows = finra.summary(settings.lake, args.symbols)
+    except finra.FinraError as exc:
+        log.error("%s", exc)
+        return 1
+    print(f"Short interest from FINRA: {info['dates']} settlement dates, {info['first']} to "
+          f"{info['last']}; {info['securities']:,} securities on the last.")
+    for r in rows.to_dict("records"):
+        cover = "" if r["days_to_cover"] != r["days_to_cover"] else \
+            f", {r['days_to_cover']:.1f} days to cover"
+        print(f"{r['symbol']:<7}{r['settlement']}  {int(r['short_interest']):>14,} shares short"
+              f"{cover}")
+    return 0
+
+
 def cmd_sample(settings, args) -> int:
     ingest.load_sample(settings)
     _print_checks(settings)
@@ -863,6 +884,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("macro", help="economic and market series from FRED: the latest of each")
     p.add_argument("--update", action="store_true", help="fetch them again (needs FRED_API_KEY)")
     p.set_defaults(fn=cmd_macro)
+
+    p = sub.add_parser("short", help="short interest from FINRA: what is held, and the "
+                                     "latest figures for the symbols named")
+    p.add_argument("symbols", nargs="*", help="symbols to show, e.g. AAPL GME")
+    p.add_argument("--update", action="store_true",
+                   help="fetch the settlement dates not yet held")
+    p.set_defaults(fn=cmd_short)
 
     p = sub.add_parser("factors", help="the standard factor returns (size, value, momentum "
                                        "...), from Kenneth French's data library")

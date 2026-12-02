@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 from synthetic import DATES, build_lake
 
-from crispyguide import config, french, ingest, rates, store, validate
+from crispyguide import config, finra, french, ingest, rates, store, validate
 from crispyguide.research import backtest, significance, strategies
 
 FIVE, MOMENTUM = french.FILES  # the two file names
@@ -140,6 +140,7 @@ def test_the_daily_update_fetches_them_and_reports_a_failure(tmp_path, monkeypat
     called = []
     monkeypatch.setattr(ingest, "_client", lambda settings: None)
     monkeypatch.setattr(rates, "refresh", lambda settings: None)
+    monkeypatch.setattr(finra, "refresh", lambda settings: None)
     monkeypatch.setattr(french, "refresh", lambda settings: called.append("french"))
     assert ingest.refresh_all(settings_for(tmp_path)) == [] and called == ["french"]
 

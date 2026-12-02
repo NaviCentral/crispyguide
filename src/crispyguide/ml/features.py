@@ -75,6 +75,10 @@ FEATURES = {
     # Issuance: the change in shares outstanding, with splits taken out
     "iss_shares_1y": "Growth in shares outstanding over a year (issues less buybacks)",
     "iss_shares_3y": "Growth in shares outstanding over three years",
+    # Short interest: FINRA's latest published figure (finra.py)
+    "shi_ratio": "Shares sold short / shares outstanding",
+    "shi_days": "Days to cover: shares sold short / average daily volume",
+    "shi_change": "Change in the share sold short over three months",
     # Red flags: what the company disclosed in the past year (research/flags.py)
     "flg_auditor": "Changed its auditor in the past year (8-K item 4.01)",
     "flg_restated": "Said earlier accounts can't be relied on, in the past year (item 4.02)",
@@ -100,7 +104,8 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
           "filings": tuple(name for name in FEATURES if name.startswith("fil_")),
           "earnings": tuple(name for name in FEATURES if name.startswith("ern_")),
           "issuance": tuple(name for name in FEATURES if name.startswith("iss_")),
-          "flags": tuple(name for name in FEATURES if name.startswith("flg_"))}
+          "flags": tuple(name for name in FEATURES if name.startswith("flg_")),
+          "short": tuple(name for name in FEATURES if name.startswith("shi_"))}
 # Groups still on trial: built and tested in every training run, but not given to
 # the models that rank stocks until they have shown they help. The insider signals
 # are here because, over 219 months, they left XGBoost's ranking skill no better
@@ -117,8 +122,9 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # earnings left XGBoost's mean IC at 0.041, and issuance moved it to 0.043 (t 1.0).
 # Issuance is strong alone (IC -0.030, t -4.5), but the other inputs already carry it.
 # The red flags (auditor changes, restatements, listing notices, private share sales,
-# and three other 8-K items) are tested from December 2026.
-CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags")
+# and three other 8-K items) are tested from December 2026, as is short interest,
+# which FINRA's free files only cover from 2018.
+CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags", "short")
 
 
 def production() -> list[str]:
@@ -164,6 +170,8 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     quarters = dict(iter(data.quarterly_earnings(usable).groupby("date")))
     # Red flags are known from a year after 8-K items are on record; before that a
     # stock without one is missing, not clean.
+    shorts = data.short_interest(usable)
+    shorts = dict(iter(shorts.groupby("date"))) if len(shorts) else {}
     flagged = red_flags.table(data, usable)
     flagged = dict(iter(flagged.groupby("date"))) if len(flagged) else {}
     flags_from = red_flags.coverage(data)
@@ -272,6 +280,15 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
         else:
             for name in FLAG_FEATURES:
                 f[name] = np.nan
+
+        # Short interest, where a figure was public and fresh; a stock FINRA
+        # doesn't list is missing.
+        short = shorts.get(date)
+        short = (short.set_index("ticker") if short is not None
+                 else pd.DataFrame(columns=["ratio", "days_to_cover", "ratio_change"]))
+        f["shi_ratio"] = short["ratio"].reindex(tickers)
+        f["shi_days"] = short["days_to_cover"].reindex(tickers)
+        f["shi_change"] = short["ratio_change"].reindex(tickers)
 
         # Issuance: log growth in shares outstanding, splits taken out.
         held = shares.get(date)

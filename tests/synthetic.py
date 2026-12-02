@@ -25,6 +25,7 @@ PRIMARY_KEYS = {
     "macro": ["series", "date", "known_from"],
     "filing_changes": ["accession"],
     "events": ["ticker", "date"],
+    "short_interest": ["settlement", "symbol"],
 }
 SP500 = [f"S{k:02d}" for k in range(10)]  # the index's members, S09 no longer one
 INSIDERS_FROM = 60  # the first day (an index into DATES) with insider filings
@@ -36,7 +37,7 @@ RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 def write_table(lake, name, frame):
     lake.mkdir(parents=True, exist_ok=True)
     frame = frame.copy()
-    for column in ("date", "calendardate", "filed"):
+    for column in ("date", "calendardate", "filed", "settlement"):
         if column in frame:
             frame[column] = pd.to_datetime(frame[column]).dt.date  # DuckDB sees DATE
     frame.to_parquet(lake / f"{name}.parquet", index=False)
@@ -149,6 +150,7 @@ def synthetic_tables(fund_drift=0.0004):
         "insiders": insider_filings(closes_of),
         "filing_changes": filing_changes(),
         "events": results_announcements(),
+        "short_interest": short_interest(),
         "sp500": pd.DataFrame(
             [{"date": DATES[100], "action": "historical", "ticker": t} for t in SP500]
             + [{"date": DATES[-1], "action": "current", "ticker": t} for t in SP500[:-1]]),
@@ -230,6 +232,40 @@ RED_FLAGS = [
     {"ticker": "S21", "date": DATES[340], "eventcodes": "26"},  # exit costs, an impairment,
     {"ticker": "S22", "date": DATES[345], "eventcodes": "24"},  # a debt due early
 ]
+
+
+SHARES = 50e6  # every stock's share count: its market value is 50 times its price, in $M
+SHORT_GROWS = "S08"  # the stock whose short interest rises every cycle
+
+
+def settlement_dates():
+    """FINRA's settlement dates: the 15th and the month end, or the business day
+    before, for every whole month of DATES."""
+    days = pd.Series(DATES, index=DATES)
+    days = days[days < DATES[-1].replace(day=1)]
+    early = days[days.index.day <= 15]
+    return sorted({*early.groupby(early.index.to_period("M")).max(),
+                   *days.groupby(days.index.to_period("M")).max()})
+
+
+def short_interest():
+    """FINRA's figure for each stock on each settlement date: stock k has 1% + k/500
+    of its shares short, and one stock half a point more every cycle. S02 is listed
+    as OLD until its rename, and there is a security that is no stock here."""
+    rows = []
+    for n, day in enumerate(settlement_dates()):
+        for k in range(40):
+            ticker = f"S{k:02d}"
+            if ticker == "S39" and day >= DATES[300]:
+                continue  # delisted
+            symbol = RENAME[0] if ticker == RENAME[1] and day < RENAME[2] else ticker
+            short = round(SHARES * (0.01 + k / 500 + (0.005 * n if ticker == SHORT_GROWS else 0)))
+            rows.append({"settlement": day, "symbol": symbol, "market": "NYSE",
+                         "short_interest": short, "avg_daily_volume": 1_000_000,
+                         "days_to_cover": short / 1e6})
+        rows.append({"settlement": day, "symbol": "ZZZZF", "market": "OTC",
+                     "short_interest": 500, "avg_daily_volume": 0, "days_to_cover": None})
+    return pd.DataFrame(rows)
 
 
 FILED_FROM = 200  # stock k's annual report is filed on day FILED_FROM + k % 20

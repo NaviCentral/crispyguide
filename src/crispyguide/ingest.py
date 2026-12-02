@@ -6,7 +6,7 @@ import logging
 import zipfile
 from datetime import date, timedelta
 
-from . import fred, french, rates, store
+from . import finra, fred, french, rates, store
 from .config import Settings
 from .sharadar import TEST_KEY, Sharadar, SharadarError
 
@@ -75,6 +75,11 @@ def refresh_all(settings: Settings, *, force: bool = False) -> list[str]:
     except (french.FrenchError, OSError) as exc:
         log.error("factor_returns: %s", exc)
         failed.append("factor_returns")
+    try:  # short interest, from FINRA, twice a month
+        finra.refresh(settings)
+    except (finra.FinraError, OSError) as exc:
+        log.error("short_interest: %s", exc)
+        failed.append("short_interest")
     if settings.fred_key:  # optional: economic and market series from FRED
         try:
             fred.refresh(settings)

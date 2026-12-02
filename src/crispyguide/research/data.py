@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from collections.abc import Iterable, Sequence
 from contextlib import closing
@@ -62,6 +63,11 @@ JOBLESS_YEAR = 12  # months before the latest that its low is taken over
 # The latest month reported began longer ago than this: missing. A report is normally
 # 5 to 9 weeks behind the start of its month; the 2025 shutdown left it 16 behind.
 JOBLESS_STALE_DAYS = 125
+# FINRA publishes a settlement date's short interest on the seventh business day
+# after it, perhaps after the close: it counts as known from the eighth trading day.
+SHORT_KNOWN_AFTER = 8
+SHORT_STALE_DAYS = 45  # calendar days from the settlement date; older counts as missing
+SHORT_CHANGE_CYCLES = 6  # the ratio is compared with the one six cycles (three months) before
 FILING_MEASURES = ("risk_cosine", "risk_jaccard", "risk_semantic", "risk_new_share",
                    "risk_dropped_share", "risk_length_change", "sim_cosine", "mdna_cosine")
 
@@ -262,6 +268,122 @@ class Dataset:
             return both.reindex(self.calendar)
 
         return self._cached("rates", load)
+
+    def _symbol_history(self) -> pd.DataFrame:
+        """The symbol each candidate stock traded under, and when: ticker, symbol,
+        since and until (NaT for an open end; until is the first day of the next
+        symbol). The vendor files a company's whole history under its latest
+        ticker; FINRA names a security by its symbol at the time, without the dot
+        of a share class (BRKB for BRK.B). A delisted company whose symbol was
+        reused carries a number after it here (FB1): it is listed under the
+        symbol without the number too."""
+
+        def load():
+            stocks = self.query(
+                "SELECT ticker, max(isdelisted) = 'Y' AS delisted FROM tickers "
+                'WHERE "table" = \'stocks\' AND list_contains($categories, category) '
+                "GROUP BY ticker", {"categories": list(STOCK_CATEGORIES)})
+            actions = self.corporate_actions()
+            changes = actions[actions["action"] == "tickerchangefrom"].sort_values("date")
+            changes = {ticker: rows for ticker, rows in changes.groupby("ticker")}
+
+            def plain(symbol: str) -> str:
+                return symbol.replace(".", "").replace("-", "")
+
+            rows = []
+            for ticker, delisted in zip(stocks["ticker"], stocks["delisted"]):
+                since = pd.NaT
+                renamed = changes.get(ticker)
+                if renamed is not None:
+                    for day, was in zip(renamed["date"], renamed["contraticker"]):
+                        if isinstance(was, str) and was:
+                            rows.append((ticker, plain(was), since, day))
+                            since = day
+                rows.append((ticker, plain(ticker), since, pd.NaT))
+                unnumbered = re.sub(r"\d+$", "", plain(ticker))
+                if delisted and unnumbered and unnumbered != plain(ticker):
+                    rows.append((ticker, unnumbered, since, pd.NaT))
+            return pd.DataFrame(rows, columns=["ticker", "symbol", "since", "until"])
+
+        return self._cached("symbol_history", load)
+
+    def _short_interest(self) -> pd.DataFrame:
+        """Every stock's short interest on every settlement date held: settlement,
+        ticker, ratio (shares short / shares outstanding that day) and
+        days_to_cover. A symbol is matched to the stock that traded under it then."""
+
+        def load():
+            raw = self.query(
+                "SELECT settlement, symbol, short_interest, days_to_cover FROM short_interest")
+            raw["settlement"] = as_dates(raw["settlement"])
+            raw["symbol"] = raw["symbol"].astype(object)
+            names = self._symbol_history()
+            names = names.assign(symbol=names["symbol"].astype(object))
+            both = raw.merge(names, on="symbol")
+            both = both[(both["since"].isna() | (both["settlement"] >= both["since"]))
+                        & (both["until"].isna() | (both["settlement"] < both["until"]))]
+            # Shares outstanding on the day, not restated for later splits. Only the
+            # company trading under the symbol that day has a row, which also settles
+            # which of two companies a reused symbol meant.
+            shares = self.query(
+                """
+                SELECT d.date AS settlement, d.ticker, d.marketcap * 1e6 / s.closeunadj AS shares
+                FROM daily d JOIN stocks s ON s.ticker = d.ticker AND s.date = d.date
+                WHERE d.marketcap > 0 AND s.closeunadj > 0
+                  AND d.date IN (SELECT DISTINCT settlement FROM short_interest)
+                """)
+            shares["settlement"] = as_dates(shares["settlement"])
+            shares["ticker"] = shares["ticker"].astype(object)
+            both["ticker"] = both["ticker"].astype(object)
+            both = both.merge(shares, on=["settlement", "ticker"])
+            both["ratio"] = (both["short_interest"].astype(float) / both["shares"]).clip(0, 1)
+            both = both.sort_values(["settlement", "ticker", "short_interest"])
+            both = both.drop_duplicates(["settlement", "ticker"], keep="last")
+            return both[["settlement", "ticker", "ratio", "days_to_cover"]].reset_index(drop=True)
+
+        return self._cached("short_interest", load)
+
+    def short_interest_coverage(self) -> pd.Timestamp | None:
+        """The first day a short interest figure counts as known, or None without any."""
+        if "short_interest" not in self.version:
+            return None
+        table = self._short_interest()
+        if table.empty:
+            return None
+        return self._short_known(table["settlement"].min())
+
+    def _short_known(self, settlement: pd.Timestamp) -> pd.Timestamp | None:
+        row = self.calendar.searchsorted(settlement, side="right") - 1 + SHORT_KNOWN_AFTER
+        return self.calendar[row] if 0 <= row < len(self.calendar) else None
+
+    def short_interest(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """Short interest as known at each date: date, ticker, settlement, ratio
+        (shares short / shares outstanding on the settlement date), days_to_cover,
+        and ratio_change (the ratio less the one SHORT_CHANGE_CYCLES cycles before;
+        missing without it). The latest settlement date published by then (see
+        SHORT_KNOWN_AFTER), unless that is over SHORT_STALE_DAYS old. Empty when
+        the lake has no short_interest table (see finra.py)."""
+        columns = ["date", "ticker", "settlement", "ratio", "days_to_cover", "ratio_change"]
+        if "short_interest" not in self.version or not len(dates):
+            return pd.DataFrame(columns=columns)
+        table = self._short_interest()
+        by_day = {day: rows.set_index("ticker") for day, rows in table.groupby("settlement")}
+        days = sorted(by_day)
+        known = [self._short_known(day) for day in days]
+        frames = []
+        for date in sorted({pd.Timestamp(d) for d in dates}):
+            public = [i for i, k in enumerate(known) if k is not None and k <= date]
+            if not public or (date - days[public[-1]]).days > SHORT_STALE_DAYS:
+                continue
+            i = public[-1]
+            now = by_day[days[i]]
+            before = by_day[days[i - SHORT_CHANGE_CYCLES]]["ratio"] \
+                if i >= SHORT_CHANGE_CYCLES else None
+            change = now["ratio"] - before.reindex(now.index) if before is not None else np.nan
+            frames.append(now.assign(ratio_change=change, date=date).reset_index())
+        if not frames:
+            return pd.DataFrame(columns=columns)
+        return pd.concat(frames, ignore_index=True)[columns]
 
     def factor_returns(self) -> pd.DataFrame | None:
         """Daily returns of the standard factors (mkt_rf, smb, hml, rmw, cma, mom)
