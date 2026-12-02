@@ -1070,6 +1070,64 @@ def cmd_links(settings, args) -> int:
 
 
 @_research_command
+def cmd_scan(settings, args) -> int:
+    import textwrap
+
+    from .observatory import findings, scan
+    from .research.data import Dataset
+
+    data_dir = settings.data_dir
+    if args.run:
+        summary = scan.run(Dataset(settings.lake, memoize=True), data_dir)
+        held = scan.load(data_dir)
+        new = sum(findings.note_relations(data_dir, kind, table, summary[kind],
+                                          summary["through"])
+                  for kind, table in (("leads", held.leads), ("where", held.where)))
+        print(f"scanned with data through {summary['through']}; {new} relations are new to "
+              "the record\n")
+    held = scan.load(data_dir)
+    s = held.summary
+    print(f"The scan of {s['ran_at'][:10]}, data through {s['through']}. To pass, a relation "
+          f"needs a t of {s['rule']['found']} in the first half of its months and, with the "
+          f"same sign, {s['rule']['confirmed']} in the second.\n")
+    print(textwrap.fill("One thing before another. "
+                        + scan.verdict(s["leads"], "pairs of a gauge and what followed"), 96))
+    table = (held.leads.reindex(held.leads["t"].abs().sort_values(ascending=False).index)
+             if args.all else scan.passed(held.leads)).head(args.top)
+    if len(table):
+        print(f"\n{'t: first':>9}{'second':>8}{'all':>7}{'after high':>12}{'after low':>11}"
+              f"{'months':>8}  what")
+        for r in table.itertuples():
+            print(f"{r.t_first:>9.1f}{r.t_second:>8.1f}{r.t:>7.1f}{r.after_high:>12.1%}"
+                  f"{r.after_low:>11.1%}{r.months:>8}  {r.leads}  ->  {r.follows}")
+    print()
+    print(textwrap.fill("Where an input pays. "
+                        + scan.verdict(s["where"], "pairs of an input and a split"), 96))
+    table = (held.where.reindex(held.where["t"].abs().sort_values(ascending=False).index)
+             if args.all else scan.passed(held.where)).head(args.top)
+    if len(table):
+        print(f"\n{'t: first':>9}{'second':>8}{'all':>7}{'gap, low':>10}{'gap, high':>11}"
+              f"{'months':>8}  input, split on")
+        for r in table.itertuples():
+            print(f"{r.t_first:>9.1f}{r.t_second:>8.1f}{r.t:>7.1f}{r.gap_low:>10.1%}"
+                  f"{r.gap_high:>11.1%}{r.months:>8}  {r.input}, {r.split_on}")
+    if len(held.shapes):
+        print("\nWhat the model learned about each input alone: where it places stocks "
+              "(0 worst, 1 best) from the input's lowest tenth to its highest.")
+        for r in held.shapes.head(args.top).to_dict("records"):
+            tenths = " ".join(f"{r[f'd{k}']:.2f}" for k in range(1, 11))
+            print(f"  {r['input']:<22}likes {r['likes']:<11}{tenths}")
+    kept = findings.relations(data_dir)
+    if len(kept):
+        print(f"\nRelations on record ({len(kept)}): found, and how they have fared in the "
+              "scans since")
+        for r in kept.itertuples():
+            print(f"  {r.found_at[:10]}  passed {r.passed} of {r.scans} scans"
+                  f"{'' if r.passing else ' (not the last)'}  {r.what}")
+    return 0
+
+
+@_research_command
 def cmd_findings(settings, args) -> int:
     import textwrap
 
@@ -1523,6 +1581,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name", nargs="?")
     p.add_argument("--limit", type=int, default=30, help="with looks: how many (default 30)")
     p.set_defaults(fn=cmd_findings)
+
+    p = sub.add_parser("scan", help="let the machine look: one thing moving before another, "
+                                    "and where an input pays, each found on half the history "
+                                    "and confirmed on the other")
+    p.add_argument("--run", action="store_true", help="scan afresh (a few minutes)")
+    p.add_argument("--all", action="store_true", help="list the strongest tried, passed or not")
+    p.add_argument("--top", type=int, default=20, help="rows in each list (default 20)")
+    p.set_defaults(fn=cmd_scan)
 
     p = sub.add_parser("links", help="which stocks move together, and what each responds to "
                                      "among rates, credit, oil, gold and the dollar")

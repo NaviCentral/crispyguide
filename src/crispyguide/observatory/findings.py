@@ -62,6 +62,21 @@ CREATE TABLE IF NOT EXISTS findings (
     code_version TEXT,
     active       INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS relations (
+    key          TEXT PRIMARY KEY,  -- what leads what, or which input pays where
+    kind         TEXT NOT NULL,     -- leads or where
+    what         TEXT NOT NULL,     -- in words
+    found_at     TEXT NOT NULL,     -- the first scan it passed
+    seen_through TEXT NOT NULL,     -- the last close in the data then
+    tried        INTEGER NOT NULL,  -- pairs that scan tried
+    by_chance    REAL,              -- pairs a scrambled scan passed, on average
+    t_first      REAL,
+    t_second     REAL,
+    last_scan    TEXT NOT NULL,     -- the latest scan that tried it
+    passing      INTEGER NOT NULL,  -- whether it passed then
+    scans        INTEGER NOT NULL DEFAULT 1,  -- scans since it was found
+    passed       INTEGER NOT NULL DEFAULT 1   -- of which it passed
+);
 """
 
 
@@ -225,3 +240,50 @@ def summary(panel: Panel, data_dir: Path) -> pd.DataFrame:
                "months_since", "gap_since", "t_since", "months_since_1m", "gap_since_1m",
                "meeting_now", "active", "note"]
     return pd.DataFrame(rows, columns=columns)
+
+
+# ---------------------------------------------------------------- what the scan found
+
+
+def note_relations(data_dir: Path, kind: str, table: pd.DataFrame, part: dict,
+                   through: str) -> int:
+    """Keep the relations a scan passed, and mark how the ones found before fared this
+    time: a relation that goes on passing as months are added is worth more than one
+    that passed once. Returns how many are new."""
+    if table.empty:
+        return 0
+    label = "key" if "key" in table else None
+    now, new = _now(), 0
+    with connect(data_dir) as con:
+        for r in table.to_dict("records"):
+            key = r[label] if label else f"{r['input']} | {r['split_on']}"
+            what = r.get("what") or f"{r['leads']} before {r['follows']}"
+            held = con.execute("SELECT 1 FROM relations WHERE key = ?", (key,)).fetchone()
+            if held:
+                con.execute(
+                    "UPDATE relations SET last_scan = ?, passing = ?, scans = scans + 1, "
+                    "passed = passed + ? WHERE key = ? AND last_scan < ?",
+                    (now, int(r["passes"]), int(r["passes"]), key, now[:10]))
+            elif r["passes"]:
+                con.execute(
+                    "INSERT INTO relations (key, kind, what, found_at, seen_through, tried, "
+                    "by_chance, t_first, t_second, last_scan, passing) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                    (key, kind, what, now, through, part["tried"], part["by_chance"],
+                     float(r["t_first"]), float(r["t_second"]), now))
+                new += 1
+    return new
+
+
+def relations(data_dir: Path) -> pd.DataFrame:
+    """Every relation a scan has found, the first found first."""
+    columns = ["kind", "what", "found_at", "seen_through", "tried", "by_chance", "t_first",
+               "t_second", "last_scan", "passing", "scans", "passed", "key"]
+    if not path(data_dir).exists():
+        return pd.DataFrame(columns=columns)
+    with connect(data_dir) as con:
+        rows = con.execute(f"SELECT {', '.join(columns)} FROM relations "
+                           "ORDER BY found_at, key").fetchall()
+    out = pd.DataFrame([dict(r) for r in rows], columns=columns)
+    out["passing"] = out["passing"].astype(bool)
+    return out

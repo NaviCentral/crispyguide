@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from crispyguide.observatory import expression, findings, measures, study
+from crispyguide.observatory import expression, findings, measures, scan, study
 from crispyguide.research.data import Dataset
 from crispyguide.web import charts
 
@@ -75,14 +75,87 @@ def _load(found: dict) -> None:
 def study_tab(settings, data: Dataset) -> None:
     data_dir = settings.data_dir
     key = json.dumps(measures.stamp(data), sort_keys=True)
-    ask, record, vocabulary = st.tabs(["Study a condition", "Findings",
-                                       "What a condition can use"])
+    ask, record, vocabulary, machine = st.tabs(["Study a condition", "Findings",
+                                                "What a condition can use", "The scan"])
     with ask:
         _ask_view(data, data_dir, key)
     with record:
         _findings_view(data, data_dir, key)
     with vocabulary:
         _vocabulary_view(data, data_dir)
+    with machine:
+        _scan_view(data_dir)
+
+
+def _scan_view(data_dir: Path) -> None:
+    try:
+        held = scan.load(data_dir)
+    except ValueError as exc:
+        st.info(str(exc))
+        return
+    s = held.summary
+    t = st.column_config.NumberColumn
+    st.caption(
+        f"The machine's own search, run {s['ran_at'][:10]} on data through {s['through']}. "
+        f"A relation passes if it shows in the first half of its months (a t of "
+        f"{s['rule']['found']} or more) and again, with the same sign, in the second "
+        f"({s['rule']['confirmed']}). Thousands are tried, so some pass by luck: the same "
+        "search on scrambled data says how many.")
+    st.markdown("**One thing before another.** "
+                + scan.verdict(s["leads"], "pairs of a gauge and what followed"))
+    passed = scan.passed(held.leads)
+    if len(passed):
+        st.dataframe(
+            passed, hide_index=True, height=320,
+            column_order=["leads", "follows", "t_first", "t_second", "t", "after_high",
+                          "after_low", "months"],
+            column_config={
+                "leads": st.column_config.Column("A high reading of", width="large"),
+                "follows": st.column_config.Column("Was followed by", width="large"),
+                "t_first": t("t, first half", format="%.1f"),
+                "t_second": t("t, second half", format="%.1f"), "t": t("t, all", format="%.1f"),
+                "after_high": _percent("After high readings",
+                                       "The outcome after readings in the top third"),
+                "after_low": _percent("After low readings"), "months": "Months"})
+    st.markdown("**Where an input pays.** "
+                + scan.verdict(s["where"], "pairs of an input and a split"))
+    passed = scan.passed(held.where)
+    if len(passed):
+        st.dataframe(
+            passed, hide_index=True, height=280,
+            column_order=["what", "gap_low", "gap_high", "t_first", "t_second", "t", "months"],
+            column_config={
+                "what": st.column_config.Column("The input's best fifth less its worst",
+                                                width="large"),
+                "gap_low": _percent("Where the split is low", "A year"),
+                "gap_high": _percent("Where it is high", "A year"),
+                "t_first": t("t, first half", format="%.1f"),
+                "t_second": t("t, second half", format="%.1f"), "t": t("t, all", format="%.1f"),
+                "months": "Months"})
+    kept = findings.relations(data_dir)
+    if len(kept):
+        st.markdown("**On record.** Each relation from the day a scan first passed it, and "
+                    "how it has fared in the scans since.")
+        st.dataframe(kept, hide_index=True,
+                     column_order=["what", "found_at", "scans", "passed", "passing"],
+                     column_config={"what": st.column_config.Column("Relation", width="large"),
+                                    "found_at": "Found (UTC)", "scans": "Scans since",
+                                    "passed": "Passed", "passing":
+                                        st.column_config.CheckboxColumn("Passing now")})
+    if len(held.shapes):
+        st.markdown("**What the model learned about each input alone.** Where it places "
+                    "stocks, from 0 (worst) to 1 (best), in each tenth of the input from "
+                    "lowest to highest, on rankings made without knowing what followed. "
+                    "The inputs it leans on most come first.")
+        tenths = [f"d{k}" for k in range(1, 11)]
+        st.dataframe(held.shapes, hide_index=True, height=380,
+                     column_order=["input", "likes", *tenths, "what"],
+                     column_config={
+                         "input": "Input", "likes": "It likes",
+                         **{name: t(f"{k}" if 1 < k < 10 else ("Lowest" if k == 1 else
+                                                                  "Highest"), format="%.2f")
+                            for k, name in enumerate(tenths, start=1)},
+                         "what": st.column_config.Column("What it is", width="large")})
 
 
 # ---------------------------------------------------------------- study

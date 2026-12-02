@@ -165,6 +165,16 @@ DEFINITIONS = [
                        "that sector's reading, against its own history."}}},
     },
     {
+        "name": "scan",
+        "description": "What the machine's own search found: gauges that have gone before "
+                       "returns (found in the first half of history, confirmed in the "
+                       "second), measures on which an input pays differently, how many "
+                       "such relations a search of scrambled data finds by luck, and how "
+                       "the model's ranking depends on each input. Always give the count "
+                       "found by chance beside the count found.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "connections",
         "description": "How stocks are connected, from their prices. With a ticker: the "
                        "sector it trades like (the market's part taken out), the group it "
@@ -464,6 +474,31 @@ class Toolbox:
             text += "\nBy sector, each against its own history:\n" + _csv(by)
             tables.append(("By sector", by))
         return ToolOutput(text, tables)
+
+    def _scan(self) -> ToolOutput:
+        from ..observatory import findings as record
+        from ..observatory import scan
+
+        held = scan.load(self.data_dir)
+        s = held.summary
+        leads = scan.passed(held.leads).drop(columns=["key", "passes"])
+        where = scan.passed(held.where).drop(columns=["passes"])
+        text = "\n".join([
+            f"Scan of {s['ran_at'][:10]}, data through {s['through']}.",
+            "One thing before another: "
+            + scan.verdict(s["leads"], "pairs of a gauge and what followed"),
+            "Passed (after_high and after_low: the outcome after readings in the top and "
+            "bottom third):", _csv(leads),
+            "Where an input pays: " + scan.verdict(s["where"], "pairs of an input and a split"),
+            "Passed (gap_low and gap_high: the input's best fifth less its worst, a year, "
+            "where the split measure is low and high):", _csv(where),
+            "What the model learned about each input (its average placing of stocks, 0 "
+            "worst to 1 best, by tenth of the input, d1 lowest):", _csv(held.shapes),
+            "Relations on record and how they fared in later scans:",
+            _csv(record.relations(self.data_dir).drop(columns=["key"]))])
+        return ToolOutput(text, [("One thing before another: passed", leads),
+                                 ("Where an input pays: passed", where),
+                                 ("What the model learned", held.shapes)])
 
     def _connections(self, ticker: str | None = None, driver: str | None = None) -> ToolOutput:
         from ..observatory import links
