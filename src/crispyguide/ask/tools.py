@@ -478,8 +478,22 @@ class Toolbox:
                               "of daily moves, the market's part taken out):",
                               _csv(found["peers"]), "Responds to (" + note + "):",
                               _csv(found["responds"])])
-            return ToolOutput(text, [(f"{ticker.upper()}: closest company", found["peers"]),
-                                     (f"{ticker.upper()}: responds to", found["responds"])])
+            tables = [(f"{ticker.upper()}: closest company", found["peers"]),
+                      (f"{ticker.upper()}: responds to", found["responds"])]
+            try:  # and by what its annual report says, where the reports are indexed
+                from ..filings import kinship
+
+                said = kinship.load(self.data_dir)
+                own = kinship.one(said, ticker)
+                text += "\n" + "\n".join([
+                    "From its latest annual report (risk factors and discussion; names "
+                    "that are ordinary words are left out, so the naming is a sample):",
+                    *kinship.describe(said, ticker), "Reads most like:", _csv(own["peers"]),
+                    "Named by:", _csv(own["named_by"].head(40))])
+                tables.append((f"{ticker.upper()}: reads most like", own["peers"]))
+            except ValueError:
+                pass
+            return ToolOutput(text, tables)
         if driver:
             up, down = links.most(held, driver)
             title = links.DRIVERS[driver][0]

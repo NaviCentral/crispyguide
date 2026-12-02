@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from crispyguide.filings import kinship
 from crispyguide.observatory import links, measures
 from crispyguide.research.data import Dataset
 
@@ -26,22 +27,86 @@ def _links(_data: Dataset, data_dir: str, key: str) -> links.Links:
     return links.load(_data, Path(data_dir))
 
 
+@st.cache_resource(max_entries=2, show_spinner=False)
+def _kinship(data_dir: str, key: str) -> kinship.Kinship:
+    return kinship.load(Path(data_dir))
+
+
 def connections_tab(settings, data: Dataset) -> None:
     data_dir = settings.data_dir
     key = json.dumps(measures.stamp(data), sort_keys=True)
-    if not links.ready(data, data_dir) and not st.session_state.get("links.prepare"):
-        st.info("The connections haven't been worked out from today's data yet. The "
-                "scheduler does it each morning; it takes under a minute.")
-        if st.button("Work them out now", key="links.prepare.button"):
-            st.session_state["links.prepare"] = True
-            st.rerun()
+    together, responding, words = st.tabs(["What moves together", "What responds to what",
+                                           "In their own words"])
+    if links.ready(data, data_dir) or st.session_state.get("links.prepare"):
+        held = _links(data, str(data_dir), key)
+        with together:
+            _together(held)
+        with responding:
+            _responding(held)
+    else:
+        with together:
+            st.info("The connections haven't been worked out from today's data yet. The "
+                    "scheduler does it each morning; it takes under a minute.")
+            if st.button("Work them out now", key="links.prepare.button"):
+                st.session_state["links.prepare"] = True
+                st.rerun()
+        with responding:
+            st.info("Worked out with the first page: see there.")
+    with words:
+        _words(data_dir)
+
+
+def _words(data_dir: Path) -> None:
+    built = kinship.folder(data_dir) / "kinship.json"
+    try:
+        held = _kinship(str(data_dir), str(built.stat().st_mtime if built.exists() else 0))
+    except ValueError as exc:
+        st.info(str(exc))
         return
-    held = _links(data, str(data_dir), key)
-    together, responding = st.tabs(["What moves together", "What responds to what"])
-    with together:
-        _together(held)
-    with responding:
-        _responding(held)
+    st.caption(
+        f"From the latest annual report of {held.meta['companies']:,} companies: its risk "
+        "factors and management's discussion. Two companies read alike as far as the words "
+        "that set their reports apart overlap. A company names another when that company's "
+        "name appears in its report: a customer, a supplier, a rival or a partner. Names "
+        "that are also ordinary words can't be told apart and are left out, so the naming "
+        "is a sample, not a census.")
+    ticker = st.text_input("A company", key="kin.ticker", placeholder="XOM")
+    if ticker.strip():
+        try:
+            found = kinship.one(held, ticker.strip())
+            lines = kinship.describe(held, ticker.strip())
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.markdown(f"**{lines[0]}**")
+            for line in lines[1:]:
+                st.markdown(line)
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                st.markdown("**Reads most like**")
+                st.dataframe(found["peers"], hide_index=True, column_config={
+                    "peer": "Ticker", "name": "Company", "sector": "Sector",
+                    "alike": _number("Alike")})
+            with c2:
+                st.markdown(f"**Its report names** ({len(found['names']):,})")
+                st.dataframe(found["names"], hide_index=True, column_config={
+                    "names": "Ticker", "name": "Company", "sector": "Sector",
+                    "times": "Times"})
+            with c3:
+                st.markdown(f"**Named by** ({len(found['named_by']):,})")
+                st.dataframe(found["named_by"], hide_index=True, column_config={
+                    "ticker": "Ticker", "name": "Company", "sector": "Sector",
+                    "times": "Times"})
+    odd = kinship.unlike_their_sector(held)
+    st.markdown(f"**Reading like another sector** ({len(odd):,})")
+    st.caption("Six or more of the ten reports closest to theirs belong to a sector other "
+               "than their own.")
+    st.dataframe(odd, hide_index=True, height=320, column_config={
+        "ticker": "Ticker", "name": "Company", "sector": "Sector", "reads_like": "Reads like",
+        "reads_like_share": _pct("Of its ten closest")})
+    st.markdown("**Named in the most other companies' reports**")
+    st.dataframe(kinship.most_named(held, 60), hide_index=True, height=320, column_config={
+        "names": "Ticker", "name": "Company", "sector": "Sector", "reports": "Reports"})
 
 
 def _together(held: links.Links) -> None:

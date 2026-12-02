@@ -618,6 +618,38 @@ def _filings_trends(settings, args) -> int:
         print(f"\nNew in their latest report ({len(added):,}): " + named(added))
         print(f"\nGone from their latest report ({len(dropped):,}): " + named(dropped))
         return 0
+    if args.action == "kinship":
+        from .filings import kinship
+
+        if args.build:
+            built = kinship.build(data_dir, known, lambda text: print("  " + text, flush=True))
+            print(f"{built['companies']:,} companies' latest reports compared; "
+                  f"{built['mentions']:,} cases of one naming another")
+        held = kinship.load(data_dir)
+        if args.ticker:
+            for line in kinship.describe(held, args.ticker):
+                print(textwrap.fill(line, 96))
+                print()
+            found = kinship.one(held, args.ticker)
+            print(f"{'reads most like':<46}{'sector':<24}{'alike':>8}")
+            for r in found["peers"].itertuples():
+                print(f"{(r.peer + ' ' + str(r.name))[:45]:<46}{str(r.sector)[:23]:<24}"
+                      f"{r.alike:>8.2f}")
+            return 0
+        odd = kinship.unlike_their_sector(held)
+        print(f"From {held.meta['companies']:,} companies' latest annual reports (risk "
+              "factors and discussion).")
+        print(f"\nReading like another sector: most of their ten closest are in it "
+              f"({len(odd):,}; the first {min(len(odd), args.top)}):")
+        for r in odd.head(args.top).itertuples():
+            print(f"  {r.ticker:<7}{str(r.name)[:32]:<33}{str(r.sector)[:20]:<21}reads like "
+                  f"{r.reads_like} ({r.reads_like_share:.0%})")
+        print("\nNamed in the most other companies' reports:")
+        for r in kinship.most_named(held, args.top).itertuples():
+            print(f"  {r.names:<7}{str(r.name)[:32]:<33}{str(r.sector)[:20]:<21}"
+                  f"{r.reports:>6,} reports")
+        print("\n`cg filings kinship TICKER` shows one company.")
+        return 0
     if args.action == "themes" and args.build:
         built = trends.build_themes(data_dir)
         print(f"{built['themes']} themes from {built['passages']:,} newly said passages")
@@ -663,7 +695,7 @@ def cmd_filings(settings, args) -> int:
     from .filings import corpus, edgar, study
     from .research.data import Dataset
 
-    if args.action in ("phrase", "themes", "theme"):
+    if args.action in ("phrase", "themes", "theme", "kinship"):
         return _filings_trends(settings, args)
     root = corpus.folder(settings)
     if args.action == "index":
@@ -1437,6 +1469,11 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--top", type=int, default=25, help="how many to list (default 25)")
     a = actions.add_parser("theme", help="one theme: its years, typical passages, first movers")
     a.add_argument("number", type=int)
+    a = actions.add_parser("kinship", help="companies whose reports read alike, and who "
+                                           "names whom")
+    a.add_argument("ticker", nargs="?", help="one company; without it, the overview")
+    a.add_argument("--build", action="store_true", help="work it out afresh from the index")
+    a.add_argument("--top", type=int, default=25, help="rows in each list (default 25)")
     a = actions.add_parser("study", help="did the companies that changed most do worse?")
     a.add_argument("--measure", action="append", metavar="NAME",
                    help="which measure (repeatable; default: the main four)")
