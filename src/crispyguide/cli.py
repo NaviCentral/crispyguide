@@ -170,14 +170,14 @@ def cmd_schedule(settings, args) -> int:
             track.run(settings)
         except Exception:
             log.exception("forward tracking crashed; the month can still be recorded tomorrow")
-        # Have the observatory's panel of measures ready for the day's questions.
+        # Have the observatory's panel of measures and its gauges ready for the day.
         try:
-            from .observatory import measures
+            from .observatory import gauges
 
-            measures.run(settings)
+            gauges.run(settings)
         except Exception:
-            log.exception("the observatory's panel wasn't rebuilt; the Study tab will "
-                          "build it when first opened")
+            log.exception("the observatory's panel and gauges weren't rebuilt; they will "
+                          "be when first asked for")
         # Then the favourites due today, against fresh data and holdings.
         try:
             from .ask import schedule
@@ -813,6 +813,74 @@ def cmd_study(settings, args) -> int:
     return 0
 
 
+def _print_gauges(rows, known, sector: bool = False) -> None:
+    from .observatory import gauges
+
+    lead = f"{'sector':<24}" if sector else ""
+    print(f"  {lead}{'gauge':<34}{'now':>10}{'above':>7}{'of months':>11}{'3 months ago':>14}"
+          f"{'a year ago':>12}")
+    for r in rows.to_dict("records"):
+        g = known[r["gauge"]]
+        lead = f"{r['sector']:<24}" if sector else ""
+        print(f"  {lead}{r['title'][:33]:<34}{gauges.show(g, r['latest']):>10}"
+              f"{r['percentile']:>7.0%}{r['months'] - 1:>11}"
+              f"{gauges.show(g, r['ago_3m']):>14}{gauges.show(g, r['ago_12m']):>12}"
+              + ("  (stale)" if r["stale"] else ""))
+
+
+@_research_command
+def cmd_market(settings, args) -> int:
+    import textwrap
+
+    from .observatory import gauges
+    from .research.data import Dataset
+
+    if args.action == "list":
+        for group in gauges.GROUPS:
+            print(f"\n{group}")
+            for g in gauges.GAUGES:
+                if g.group == group:
+                    print(f"  {g.name:<24}{g.title}: {g.meaning}"
+                          + (" (also by sector)" if g.sectors else ""))
+        return 0
+    held = gauges.load(Dataset(settings.lake, memoize=True), settings.data_dir)
+    if args.action == "show":
+        if not args.name:
+            raise ValueError("which gauge? cg market show NAME [--sector SECTOR]; "
+                             "`cg market list` names them")
+        for line in gauges.describe(held, args.name, args.sector):
+            print(textwrap.fill(line, 96))
+            print()
+        series = gauges.history(held, args.name, args.sector).tail(13)
+        g = gauges.BY_NAME[args.name]
+        print("Latest readings: " + ", ".join(f"{d:%Y-%m} {gauges.show(g, v)}"
+                                              for d, v in series.items()))
+        return 0
+    table = gauges.table(held)
+    print(f"The market at the close on {held.through.date()}: each reading against its own "
+          "history.\nabove: the share of earlier months it is higher than.")
+    odd = table[table["unusual"]].sort_values("far", ascending=False)
+    print(f"\nFurthest from normal (the top or bottom twentieth of at least "
+          f"{gauges.MIN_HISTORY} months):")
+    if odd.empty:
+        print("  nothing: every gauge is within its usual range")
+    else:
+        _print_gauges(odd, gauges.BY_NAME)
+    sectors = gauges.sector_table(held)
+    odd = sectors[sectors["unusual"]].sort_values("far", ascending=False).head(args.top)
+    if len(odd):
+        print(f"\nSectors furthest from their own normal (the first {len(odd)}):")
+        _print_gauges(odd, gauges.BY_NAME, sector=True)
+    for group in gauges.GROUPS:
+        rows = table[table["group"] == group]
+        if len(rows):
+            print(f"\n{group}")
+            _print_gauges(rows, gauges.BY_NAME)
+    print("\n`cg market show NAME [--sector SECTOR]` gives one gauge's history and what "
+          "followed readings like today's.")
+    return 0
+
+
 @_research_command
 def cmd_findings(settings, args) -> int:
     import textwrap
@@ -1245,6 +1313,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name", nargs="?")
     p.add_argument("--limit", type=int, default=30, help="with looks: how many (default 30)")
     p.set_defaults(fn=cmd_findings)
+
+    p = sub.add_parser("market", help="gauges of what is changing, each against its own "
+                                      "history, and what is furthest from normal")
+    p.add_argument("action", choices=("now", "show", "list"), nargs="?", default="now",
+                   help="now: every gauge and what is unusual. show NAME: one gauge, and what "
+                        "followed readings like today's. list: the gauges and what they mean")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--sector", help="with show: the gauge for one sector")
+    p.add_argument("--top", type=int, default=15,
+                   help="with now: how many unusual sector readings to print (default 15)")
+    p.set_defaults(fn=cmd_market)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
                                      "recorded at the time, and how they've done")

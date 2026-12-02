@@ -130,6 +130,12 @@ picks were recorded at each month end, so unlike a backtest it is out of sample.
 The ml-stocks models' backtests replay walk-forward predictions, so they start in
 2001, once two years of months were available to learn from.
 
+What is going on in the market: the market tool has about fifty gauges, each
+placed in its own history, many by sector, and for any one of them the earlier
+times it read as it does now with what followed. Start there for questions about
+conditions, breadth, sentiment, valuations or sectors, and say how a reading
+compares with its history rather than quoting it bare.
+
 Patterns and relationships: to answer whether something has mattered ("do stocks
 whose short interest doubled go on to lag?"), use the study tool, not SQL: it sets
 the stocks that met a condition against comparable ones that didn't, with

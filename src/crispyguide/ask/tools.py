@@ -148,6 +148,23 @@ DEFINITIONS = [
         "input_schema": {"type": "object", "properties": {"account": ACCOUNT}},
     },
     {
+        "name": "market",
+        "description": "Gauges of what is changing: about fifty monthly readings (how many "
+                       "stocks are rising, which styles have paid, valuations, insider "
+                       "buying, short interest, share issuance, companies with warnings, "
+                       "rates and the economy), each placed in its own history, many also "
+                       "by sector. Without a gauge: every gauge's latest reading and the "
+                       "ones furthest from normal, for the market and by sector. With a "
+                       "gauge (and optionally a sector): its history and what the average "
+                       "stock did after earlier readings like today's, counted in separate "
+                       "spells. Few spells are few examples: say how many.",
+        "input_schema": {"type": "object", "properties": {
+            "gauge": {"type": "string", "description": "A gauge's name, from the list this "
+                      "tool returns when called without one."},
+            "sector": {"type": "string", "description": "With a gauge worked out by sector: "
+                       "that sector's reading, against its own history."}}},
+    },
+    {
         "name": "list_measures",
         "description": "The measures and functions a study's condition can use: what each "
                        "means and the month its values begin. Call this before writing a "
@@ -370,6 +387,40 @@ class Toolbox:
         from ..observatory import measures
 
         return measures.panel(self.data, self.data_dir)
+
+    def _market(self, gauge: str | None = None, sector: str | None = None) -> ToolOutput:
+        from ..observatory import gauges
+
+        held = gauges.load(self.data, self.data_dir)
+        columns = ["gauge", "title", "latest", "percentile", "months", "ago_3m", "ago_12m",
+                   "unusual", "meaning"]
+        if gauge is None:
+            table = gauges.table(held)
+            sectors = gauges.sector_table(held)
+            odd = sectors[sectors["unusual"]].sort_values("far", ascending=False).head(25)
+            text = (f"Readings at the close on {held.through.date()}. percentile: the share "
+                    "of the gauge's earlier months it is higher than; unusual: in the top "
+                    f"or bottom twentieth of at least {gauges.MIN_HISTORY} months. Shares "
+                    "and returns are fractions (0.25 = 25%); yields and spreads are in "
+                    "percent.\nEvery gauge:\n" + _csv(table[["group", *columns]])
+                    + "\nSector readings furthest from that sector's own normal:\n"
+                    + _csv(odd[["sector", *columns[:-1]]]))
+            return ToolOutput(text, [
+                ("Furthest from normal", table[table["unusual"]][columns]),
+                ("Sectors furthest from their own normal", odd[["sector", *columns[:-1]]])])
+        lines = gauges.describe(held, gauge, sector)
+        series = gauges.history(held, gauge, sector).tail(36)
+        recent = pd.DataFrame({"month": series.index.strftime("%Y-%m"),
+                               "reading": series.to_numpy()})
+        tables = [(gauges.BY_NAME[gauge].title + (f", {sector}" if sector else ""), recent)]
+        text = "\n".join(lines) + "\nThe last 36 readings:\n" + _csv(recent)
+        if sector is None and gauges.BY_NAME[gauge].sectors:
+            by = gauges.sector_table(held)
+            by = by[by["gauge"] == gauge][["sector", "latest", "percentile", "ago_3m",
+                                           "ago_12m"]]
+            text += "\nBy sector, each against its own history:\n" + _csv(by)
+            tables.append(("By sector", by))
+        return ToolOutput(text, tables)
 
     def _list_measures(self) -> ToolOutput:
         from ..observatory import expression, measures
