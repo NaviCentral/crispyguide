@@ -165,6 +165,34 @@ DEFINITIONS = [
                        "that sector's reading, against its own history."}}},
     },
     {
+        "name": "report_phrase",
+        "description": "How many companies' annual reports (10-K, since 2006, about 8,000 "
+                       "companies) use a word or phrase: the share of companies by filing "
+                       "year, by sector now and three years ago, who used it first, and who "
+                       "took it up or dropped it in their latest report. Whole words in "
+                       "order; a trailing * on a word stands for any ending. Searches the "
+                       "risk factors, management's discussion, or either.",
+        "input_schema": {"type": "object", "properties": {
+            "phrase": {"type": "string", "description": "e.g. \"supply chain\" or \"tariff*\""},
+            "section": {"type": "string", "enum": ["either", "risk", "mdna"],
+                        "description": "Default either."}},
+            "required": ["phrase"]},
+    },
+    {
+        "name": "report_themes",
+        "description": "Risks companies have newly written into their annual reports, "
+                       "grouped by meaning into themes named by their distinctive words. "
+                       "Without a theme: the themes ranked by how far the share of "
+                       "companies adding to them this year stands above the average of the "
+                       "five years before (or, with fading, below). With a theme's number: "
+                       "its share by year, typical passages, who raised it first and which "
+                       "sectors. The names are machine-made: quote a passage rather than "
+                       "rely on one.",
+        "input_schema": {"type": "object", "properties": {
+            "theme": {"type": "integer", "description": "A theme's number, from the ranking."},
+            "fading": {"type": "boolean", "description": "Rank the themes falling away."}}},
+    },
+    {
         "name": "list_measures",
         "description": "The measures and functions a study's condition can use: what each "
                        "means and the month its values begin. Call this before writing a "
@@ -421,6 +449,66 @@ class Toolbox:
             text += "\nBy sector, each against its own history:\n" + _csv(by)
             tables.append(("By sector", by))
         return ToolOutput(text, tables)
+
+    def _report_phrase(self, phrase: str, section: str = "either") -> ToolOutput:
+        from ..filings import trends
+
+        found = trends.phrase(self.data_dir, phrase, section)
+        lines = trends.describe_phrase(found)
+        if not found.companies:
+            return ToolOutput("\n".join(lines))
+        known = trends.companies(self.data)
+        years = found.by_year()
+        sectors = found.by_sector(known["sector"])
+        added, dropped = found.changed()
+
+        def named(rows, limit=40):
+            shown = rows.head(limit).assign(name=lambda f: f["ticker"].map(known["name"]))
+            return shown[["ticker", "name", "filed"]]
+
+        text = "\n".join([
+            *lines, "By filing year (share of the companies filing):", _csv(years),
+            f"By sector, {sectors.attrs['year']} (share) against {sectors.attrs['before']} "
+            "(share_before):", _csv(sectors),
+            "First to use it:", _csv(named(found.first(20))),
+            f"New in their latest report ({len(added)} companies):", _csv(named(added)),
+            f"Gone from their latest report ({len(dropped)} companies):", _csv(named(dropped))])
+        return ToolOutput(text, [(f"\"{found.phrase}\" by filing year", years),
+                                 ("By sector", sectors),
+                                 ("New in their latest report", named(added, 200))])
+
+    def _report_themes(self, theme: int | None = None, fading: bool = False) -> ToolOutput:
+        from ..filings import trends
+
+        held = trends.themes(self.data_dir)
+        latest = held.meta["latest"]
+        if theme is None:
+            ranked = trends.spreading(held, fading=bool(fading)).head(40)
+            ranked = ranked[["theme", "name", "share", "usual", "last_year", "companies",
+                             "peak_year"]]
+            note = (f"{held.meta['themes']} themes from {held.meta['passages']:,} risk "
+                    "passages that had no match in the same company's report of the year "
+                    f"before. share: companies adding to the theme in {latest}, of those "
+                    f"whose report could be compared; usual: the average of the "
+                    f"{trends.USUAL_YEARS} years before. "
+                    + ("Falling away most:" if fading else "Spreading most:"))
+            return ToolOutput(note + "\n" + _csv(ranked), [("Themes", ranked)])
+        known = trends.companies(self.data)
+        one = trends.theme(held, int(theme), known["sector"])
+        row = one["row"]
+        early = one["early"].assign(name=lambda f: f["ticker"].map(known["name"]))
+        text = "\n".join([
+            f"Theme {row['theme']}: {row['name']}. {row['companies']} companies added to it "
+            f"in {latest}: {row['share']:.1%} of those compared, against {row['usual']:.1%} "
+            f"usually. Peak: {row['peak']:.1%} in {row['peak_year']}.",
+            "By filing year:", _csv(one["years"]),
+            f"Passages most typical of it in {latest}:",
+            *(f"- {e['ticker']} ({e['filed']}): {e['text'][:900]}" for e in one["examples"]),
+            f"First to raise it in the past {trends.USUAL_YEARS} years:",
+            _csv(early[["ticker", "name", "filed"]]),
+            f"Companies adding to it in {latest}, by sector:", _csv(one["sectors"])])
+        return ToolOutput(text, [(f"Theme {row['theme']} by filing year", one["years"]),
+                                 ("First to raise it", early[["ticker", "name", "filed"]])])
 
     def _list_measures(self) -> ToolOutput:
         from ..observatory import expression, measures

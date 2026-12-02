@@ -46,8 +46,8 @@ def test_app_renders_every_tab(start):
     run, _ = start
     at = run()
     assert not at.exception
-    top = ["Market", "Study", "Portfolio", "Ask", "Screener", "Backtest", "Track record",
-           "Ticker", "SQL", "Data health"]
+    top = ["Market", "Study", "Reports", "Portfolio", "Ask", "Screener", "Backtest",
+           "Track record", "Ticker", "SQL", "Data health"]
     labels = [t.label for t in at.tabs]  # tabs within a tab are listed too
     assert [label for label in labels if label in top] == top
     assert {"Study a condition", "Findings", "What a condition can use"} <= set(labels)

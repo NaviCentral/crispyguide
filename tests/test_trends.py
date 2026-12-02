@@ -172,6 +172,9 @@ def test_newly_said_risks_are_grouped_and_the_spreading_ones_ranked(made, monkey
 
     # Passages close in meaning to the tariff ones, whatever their wording.
     new = trends.new_passages(tmp)
+    using = trends.rows_using(tmp, "tariff duty")
+    assert list(using) == list(np.flatnonzero(new["text"].str.contains("tariff duty")))
+    assert len(trends.rows_using(tmp, "zebra")) == 0
     seeds = np.flatnonzero(new["text"].str.contains("tariff") & (new["ticker"] == "S00"))
     years, others = trends.alike(tmp, seeds)
     assert years.to_dict("records") == [{"year": 2022, "companies": 4, "share": 0.4},
@@ -208,3 +211,66 @@ def test_the_command_line_indexes_searches_and_lists_themes(made, monkeypatch, c
     assert "First to raise it in the past 5 years: S00 (2022-02-15)" in out
     code, out = cg("filings", "themes", "--fading")
     assert code == 0 and "Fading most" in out and "drought" in out
+
+
+def test_ask_reads_what_reports_say(made, monkeypatch):
+    from crispyguide.ask.tools import DEFINITIONS, Toolbox
+
+    tmp, _, data, _, _ = made
+    monkeypatch.setattr(trends, "MIN_COMPANIES", 3)
+    trends.build_themes(tmp, k=2)
+    box = Toolbox(data, tmp)
+    assert {"report_phrase", "report_themes"} <= {d["name"] for d in DEFINITIONS}
+    out = box.run("report_phrase", {"phrase": "tariff duty"})
+    assert not out.is_error and "8 companies have used it since 2022" in out.text
+    assert "New in their latest report (4 companies)" in out.text and len(out.tables) == 3
+    assert "No report's risk factors uses" in box.run(
+        "report_phrase", {"phrase": "zebra", "section": "risk"}).text
+    assert box.run("report_phrase", {"phrase": "a(b"}).is_error
+    out = box.run("report_themes", {})
+    assert not out.is_error and "Spreading most:" in out.text and "tariff duty" in out.text
+    ranked = out.tables[0][1]  # each table comes with its title
+    number = int(ranked.loc[ranked["name"].str.contains("tariff"), "theme"].iloc[0])
+    out = box.run("report_themes", {"theme": number})
+    assert "4 companies added to it in 2023: 40.0%" in out.text and len(out.tables) == 2
+    assert "Falling away most:" in box.run("report_themes", {"fading": True}).text
+    assert box.run("report_themes", {"theme": 99}).is_error
+
+
+def test_the_reports_tab_follows_a_phrase_and_lists_themes(made, monkeypatch):
+    import json
+
+    from streamlit.testing.v1 import AppTest
+
+    from test_web import APP, by_label
+
+    tmp, _, _, _, _ = made
+    monkeypatch.setattr(trends, "MIN_COMPANIES", 3)
+    trends.build_themes(tmp, k=2)
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    monkeypatch.setenv("CG_WEB_PASSWORD", "")
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    assert not at.exception
+    assert any("40 annual reports since 2006" in c.value for c in at.caption)
+    themes = next(t.value for t in at.dataframe if "peak_year" in t.value.columns)
+    assert themes["name"].str.contains("tariff duty").any()
+    assert any("4 companies added to it in 2023: 40.0%" in m.value for m in at.markdown)
+    assert any("tariff duty number" in m.value for m in at.markdown)  # a typical passage
+
+    at.text_input(key="reports.phrase").set_value("tariff duty")
+    by_label(at.button, "Look").click().run()
+    assert not at.exception
+    assert any("8 companies have used it since 2022" in m.value for m in at.markdown)
+    years = next(t.value for t in at.dataframe if "using" in t.value.columns)
+    assert years["using"].tolist() == [0, 0, 4, 8]
+    lists = [t.value for t in at.dataframe if list(t.value.columns)[:2] == ["ticker", "cik"]]
+    assert any(sorted(t["ticker"]) == ["S04", "S05", "S06", "S07"] for t in lists)
+    assert any("newly written risk passages use the phrase" in c.value for c in at.caption)
+    specs = [json.loads(c.proto.spec) for c in at.get("vega_lite_chart")]
+    assert any("Share of companies" in json.dumps(s) for s in specs)
+
+    at.text_input(key="reports.phrase").set_value("a(b")
+    by_label(at.button, "Look").click().run()
+    assert any("letters and digits" in e.value for e in at.error)

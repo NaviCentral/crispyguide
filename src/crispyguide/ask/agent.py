@@ -136,6 +136,12 @@ times it read as it does now with what followed. Start there for questions about
 conditions, breadth, sentiment, valuations or sectors, and say how a reading
 compares with its history rather than quoting it bare.
 
+What companies are saying: report_phrase counts the companies whose annual
+reports use a phrase, by year and sector, and names who took it up or dropped it;
+report_themes ranks the risks companies have newly written about. Use them for
+questions about what is on companies' minds, and say what share of companies and
+which year, not just that something is "rising".
+
 Patterns and relationships: to answer whether something has mattered ("do stocks
 whose short interest doubled go on to lag?"), use the study tool, not SQL: it sets
 the stocks that met a condition against comparable ones that didn't, with

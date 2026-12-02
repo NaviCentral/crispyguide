@@ -579,22 +579,97 @@ def theme(held: Themes, number: int, sectors: pd.Series | None = None) -> dict:
     return out
 
 
+def _parts(data_dir: Path) -> list[tuple[Path, int, int]]:
+    """Each part of the newly said passages: its vector file, the row it starts at in
+    the passages' own order, and how many rows it holds."""
+    out, start = [], 0
+    for file in sorted((folder(data_dir) / "new").glob("shard-*.npy")):
+        rows = int(np.load(file, mmap_mode="r").shape[0])
+        out.append((file, start, rows))
+        start += rows
+    return out
+
+
+def rows_using(data_dir: Path, wanted: str) -> np.ndarray:
+    """Which of the newly said passages use a phrase: their rows, in the passages' order."""
+    _need(data_dir)
+    starts = {file.stem: start for file, start, _ in _parts(data_dir)}
+    if not starts:
+        return np.zeros(0, dtype=np.int64)
+    con = duckdb.connect()
+    try:
+        found = con.execute(
+            "SELECT filename, file_row_number AS row "
+            f"FROM read_parquet('{_glob(data_dir, 'new')}', filename = true, "
+            "file_row_number = true) WHERE regexp_matches(lower(text), $pattern)",
+            {"pattern": pattern(wanted)}).df()
+    finally:
+        con.close()
+    base = found["filename"].map(lambda name: starts[Path(name).stem])
+    return np.sort((base + found["row"]).to_numpy(dtype=np.int64))
+
+
+def _vectors_at(data_dir: Path, rows: np.ndarray) -> np.ndarray:
+    out = []
+    for file, start, count in _parts(data_dir):
+        local = rows[(rows >= start) & (rows < start + count)] - start
+        if len(local):
+            out.append(np.load(file, mmap_mode="r")[local].astype(np.float32))
+    return np.vstack(out)
+
+
+def _closeness(data_dir: Path, centre: np.ndarray, chunk: int = 200_000) -> np.ndarray:
+    """Every newly said passage's closeness to a direction, read a piece at a time so
+    the vectors never have to be held in memory at once."""
+    out = []
+    for file, _, _ in _parts(data_dir):
+        held = np.load(file, mmap_mode="r")
+        for start in range(0, len(held), chunk):
+            out.append(held[start : start + chunk].astype(np.float32) @ centre)
+    return np.concatenate(out) if out else np.zeros(0, dtype=np.float32)
+
+
+def _texts(data_dir: Path, rows: np.ndarray) -> list[str]:
+    """The text of a few passages, by row."""
+    wanted = {}
+    for file, start, count in _parts(data_dir):
+        local = rows[(rows >= start) & (rows < start + count)] - start
+        if len(local):
+            listed = ", ".join(str(int(r)) for r in local)
+            con = duckdb.connect()
+            try:
+                found = con.execute(
+                    f"SELECT file_row_number AS row, text FROM read_parquet("
+                    f"'{file.with_suffix('.parquet').as_posix()}', file_row_number = true) "
+                    f"WHERE file_row_number IN ({listed})").df()
+            finally:
+                con.close()
+            wanted.update({int(r) + start: text for r, text in zip(found["row"], found["text"])})
+    return [wanted[int(r)] for r in rows]
+
+
+MAX_SEEDS = 2000  # passages a meaning is averaged from
+
+
 def alike(data_dir: Path, seeds: np.ndarray, threshold: float = 0.6,
           count: int = 20) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Newly said passages close in meaning to the centre of `seeds` (rows of the
     passages' own order): by filing year, the companies adding one; and the closest
-    passages that are not among the seeds."""
-    x = new_vectors(data_dir)
+    passages, one a company, that are not among the seeds."""
+    seeds = np.asarray(seeds, dtype=np.int64)
     if not len(seeds):
         raise ValueError("nothing to compare with")
-    centre = x[seeds].mean(axis=0)
+    if len(seeds) > MAX_SEEDS:
+        seeds = np.sort(np.random.default_rng(0).choice(seeds, MAX_SEEDS, replace=False))
+    centre = _vectors_at(data_dir, seeds).mean(axis=0)
     centre /= max(float(np.linalg.norm(centre)), 1e-9)
-    close = x @ centre
-    passages = new_passages(data_dir).assign(close=close)
+    passages = new_passages(data_dir, columns=("cik", "ticker", "filed"))
+    passages["close"] = _closeness(data_dir, centre)
     near = passages[passages["close"] >= threshold].assign(year=lambda f: f["filed"].dt.year)
     total = compared_by_year(data_dir)
     years = near.groupby("year")["cik"].nunique().rename("companies").reset_index()
     years["share"] = years["companies"] / years["year"].map(total)
-    others = near.drop(index=[s for s in seeds if s in near.index]).sort_values(
-        "close", ascending=False).drop_duplicates("cik").head(count)
+    others = (near.drop(index=near.index.intersection(seeds))
+              .sort_values("close", ascending=False).drop_duplicates("cik").head(count))
+    others = others.assign(text=_texts(data_dir, others.index.to_numpy()))
     return years, others[["ticker", "filed", "close", "text"]]

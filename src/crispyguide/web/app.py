@@ -15,6 +15,7 @@ from crispyguide.web import (
     market_views,
     observatory_views,
     portfolio_views,
+    reports_views,
     research_views,
     ticker_views,
     track_views,
@@ -47,10 +48,10 @@ if any(meta["source"] == "sample" for meta in tables.values()):
 
 con = store.connect(settings.lake, sandbox=True)
 strategy = research_views.strategy_sidebar()
-(market_tab, study_tab, portfolio_tab, ask_tab, screener_tab, backtest_tab, track_tab,
- ticker_tab, sql_tab, health_tab) = st.tabs([
-     "Market", "Study", "Portfolio", "Ask", "Screener", "Backtest", "Track record", "Ticker",
-     "SQL", "Data health"])
+(market_tab, study_tab, reports_tab, portfolio_tab, ask_tab, screener_tab, backtest_tab,
+ track_tab, ticker_tab, sql_tab, health_tab) = st.tabs([
+     "Market", "Study", "Reports", "Portfolio", "Ask", "Screener", "Backtest", "Track record",
+     "Ticker", "SQL", "Data health"])
 
 try:
     data = research_views.dataset(settings.lake)
@@ -75,6 +76,12 @@ with study_tab:
         st.error(data_error)
     else:
         observatory_views.study_tab(settings, data)
+
+with reports_tab:
+    if data_error:
+        st.error(data_error)
+    else:
+        reports_views.reports_tab(settings, data)
 
 with ask_tab:
     if data_error:
