@@ -45,7 +45,7 @@ HOLDINGS_COLUMNS = {
     "unrealized_pct": _pct("Unrealised %"),
     "model_score": st.column_config.NumberColumn(
         "Model pctile", format="%.2f",
-        help="Where the XGBoost model ranks the stock among those it scores, at the latest "
+        help="Where the averaged tree model ranks the stock among those it scores, at the latest "
              "close: 1 is best, 0 worst. Blank for funds and for stocks outside its universe."),
 }
 INSIDER_COLUMNS = {
@@ -67,7 +67,7 @@ WARNING_COLUMNS = {
 }
 HOLDINGS_COLUMNS.update(INSIDER_COLUMNS)
 HOLDINGS_COLUMNS.update(WARNING_COLUMNS)
-FLAG_MODEL = "xgb"  # the model whose worst fifth is flagged
+FLAG_MODEL = "xgb_avg"  # the model whose worst fifth is flagged: ml-stocks' default
 FLAG_BELOW = 0.2
 
 

@@ -4,7 +4,9 @@ Both learn from features.matrix() (each feature's percentile rank that month) to
 predict features.target() (the forward return's percentile rank). Settings are
 fixed and deliberately conservative, not tuned: with a few years of months,
 tuning would mostly fit noise. A third model is the same trees taught to rank
-the return over the next three months, not one.
+the return over the next three months, not one. A fourth is several of the trees
+averaged, because one tree model's picks at the very top of its ranking turn on
+small differences in the data.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ class Ridge:
     title = "Linear (ridge regression)"
     file = "ridge.json"
     horizon = 1  # months of return it learns to rank
+    sector = False  # whether it is also given each stock's sector
     strength = 0.05  # the penalty, as a fraction of each feature's own variance
 
     def __init__(self, coef: dict[str, float] | None = None, intercept: float = 0.0):
@@ -67,6 +70,7 @@ class Trees:
     title = "Gradient-boosted trees (XGBoost)"
     file = "xgb.json"
     horizon = 1
+    sector = True
     rounds = 300
     params = {
         "objective": "reg:squarederror",
@@ -79,8 +83,8 @@ class Trees:
         "seed": 0,
     }
 
-    def __init__(self, device: str = "cpu", booster=None):
-        self.device, self.booster = device, booster
+    def __init__(self, device: str = "cpu", booster=None, seed: int | None = None):
+        self.device, self.booster, self.seed = device, booster, seed
 
     @staticmethod
     def _xgb():
@@ -99,10 +103,16 @@ class Trees:
     leaf_share = 0.004  # each leaf holds at least 0.4% of the stock-months: returns are noisy
 
     def fit(self, x: pd.DataFrame, y: pd.Series) -> Trees:
-        params = {**self.params, "device": self.device,
-                  "min_child_weight": max(10.0, self.leaf_share * len(x))}
         self.booster = None
-        self.booster = self._xgb().train(params, self._matrix(x, y), self.rounds)
+        return self.fit_matrix(self._matrix(x, y), len(x))
+
+    def fit_matrix(self, matrix, rows: int) -> Trees:
+        """Train on a matrix already built: several models can share one."""
+        params = {**self.params, "device": self.device,
+                  "min_child_weight": max(10.0, self.leaf_share * rows)}
+        if self.seed is not None:
+            params["seed"] = self.seed
+        self.booster = self._xgb().train(params, matrix, self.rounds)
         return self
 
     def predict(self, x: pd.DataFrame) -> np.ndarray:
@@ -135,7 +145,64 @@ class SlowTrees(Trees):
     horizon = 3
 
 
-MODELS = {cls.name: cls for cls in (Trees, Ridge, SlowTrees)}
+class AveragedTrees:
+    """Several of the trees, each grown with its own random draws of stock-months
+    and features, their predictions averaged. A single tree model's ranking is
+    steady in the middle and jumpy at the very top, where a 20-stock portfolio
+    picks: a small revision to the data, or just a different random draw, changes
+    about a quarter of its top 20. The average ranks no better or worse, but its
+    picks move about a third less (README, Machine learning). Five get most of
+    what averaging can give; each one multiplies the training time."""
+
+    name = "xgb_avg"
+    members = 5
+    title = f"Trees, average of {members}"
+    horizon = 1
+    sector = True
+
+    def __init__(self, device: str = "cpu", models=None):
+        self.device, self.models = device, list(models or [])
+
+    def fit(self, x: pd.DataFrame, y: pd.Series) -> AveragedTrees:
+        matrix = Trees(self.device)._matrix(x, y)
+        self.models = [Trees(self.device, seed=seed).fit_matrix(matrix, len(x))
+                       for seed in range(self.members)]
+        return self
+
+    def predict(self, x: pd.DataFrame) -> np.ndarray:
+        matrix = self.models[0]._matrix(x)
+        scores = []
+        for model in self.models:
+            model.booster.set_param({"device": "cpu"})
+            scores.append(model.booster.predict(matrix))
+        return np.mean(scores, axis=0)
+
+    def importance(self) -> dict[str, float]:
+        """Each feature's share of the gain, averaged over the models."""
+        total: dict[str, float] = {}
+        for model in self.models:
+            for name, share in model.importance().items():
+                total[name] = total.get(name, 0.0) + share / len(self.models)
+        return dict(sorted(total.items(), key=lambda kv: -kv[1]))
+
+    def save(self, folder: Path) -> None:
+        for n, model in enumerate(self.models):
+            model.booster.save_model(str(folder / f"xgb-{n}.json"))
+
+    @classmethod
+    def load(cls, folder: Path, device: str = "cpu") -> AveragedTrees:
+        files = sorted(folder.glob("xgb-*.json"), key=lambda f: int(f.stem.split("-")[1]))
+        if not files:
+            raise ValueError(f"no saved models in {folder}")
+        models = []
+        for file in files:
+            booster = Trees._xgb().Booster()
+            booster.load_model(str(file))
+            models.append(Trees(device, booster))
+        return cls(device, models)
+
+
+MODELS = {cls.name: cls for cls in (Trees, Ridge, SlowTrees, AveragedTrees)}
 
 
 def make(name: str, device: str = "cpu"):
@@ -145,7 +212,7 @@ def make(name: str, device: str = "cpu"):
 
 
 def uses_sector(name: str) -> bool:
-    return issubclass(MODELS[name], Trees)
+    return MODELS[name].sector
 
 
 def replace_folder(new: Path, final: Path) -> None:

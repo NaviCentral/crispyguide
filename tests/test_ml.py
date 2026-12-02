@@ -4,6 +4,7 @@ are complete, and trained models plug into the backtester and the screener."""
 
 import shutil
 
+import numpy as np
 import pandas as pd
 import pytest
 from synthetic import DATES, build_lake, synthetic_tables
@@ -310,3 +311,71 @@ def test_overlapping_returns_widen_the_error(tmp_path):
     runs = pd.Series([0.05, 0.05, 0.05, 0.05, -0.01, -0.01, -0.01, -0.01])
     assert 0 < train.t_stat(runs, overlap=2) < train.t_stat(runs)
     assert train.t_stat(pd.Series([0.1])) is None
+
+
+def test_the_averaged_model_is_the_mean_of_its_members(tmp_path):
+    pytest.importorskip("xgboost")
+    from crispyguide.ml import models
+
+    data = build_lake(tmp_path / "lake")
+    dates = signals(data)
+    frame = features.build(data, dates)
+    labels, _ = features.forward_returns(data, dates)
+    frame = frame.merge(labels, on=["date", "ticker"], how="left")
+    frame = frame.dropna(subset=["forward_return"])
+    x, y = features.matrix(frame, sector=True), features.target(frame)
+    members = models.AveragedTrees.members
+    averaged = models.AveragedTrees().fit(x, y)
+    alone = [models.Trees(seed=seed).fit(x, y).predict(x) for seed in range(members)]
+    assert len(averaged.models) == members
+    np.testing.assert_allclose(averaged.predict(x), np.mean(alone, axis=0), rtol=1e-5, atol=1e-7)
+    # Its first member is the plain model; the others drew different samples.
+    np.testing.assert_allclose(alone[0], models.Trees().fit(x, y).predict(x), rtol=1e-6)
+    assert not np.allclose(alone[0], alone[1])
+    assert sum(averaged.importance().values()) == pytest.approx(1.0)
+    averaged.save(tmp_path)
+    assert len(list(tmp_path.glob("xgb-*.json"))) == members
+    again = models.AveragedTrees.load(tmp_path)
+    np.testing.assert_allclose(again.predict(x), averaged.predict(x), rtol=1e-6)
+    assert models.uses_sector("xgb_avg") and not models.uses_sector("ridge")
+
+
+def test_training_reports_how_far_it_moved_each_models_picks(tmp_path, capsys):
+    pytest.importorskip("xgboost")
+    from crispyguide import cli
+
+    names = ("xgb", "xgb_avg")
+    data = build_lake(tmp_path / "lake")
+    first = train.train(data, tmp_path, min_train_months=MIN, model_names=names, log=quiet,
+                        ablate=())
+    assert "stability" not in first["models"]["xgb"]  # no earlier training to compare with
+    # The average is compared with the single model on the months both ranked.
+    assert first["models"]["xgb_avg"]["against"]["model"] == "xgb"
+    assert first["models"]["xgb_avg"]["against"]["1m"]["months"] >= 2
+
+    # Trained again on the same data: the same predictions.
+    second = train.train(data, tmp_path, min_train_months=MIN, model_names=names, log=quiet,
+                         ablate=())
+    for name in names:
+        same = second["models"][name]["stability"]
+        assert same["identical"] and same["top20_shared"] == 1.0
+        assert same["previous"] == first["trained_at"] and same["months"] >= 3
+        assert predict.meta(data, name)["stability"] == same
+    cli._print_ml_report(second)
+    assert "unchanged since" in capsys.readouterr().out
+
+    # The vendor revises some companies' history: the picks move, and the report says so.
+    revised = synthetic_tables()
+    restated = revised["fundamentals"]["ticker"].str[-1].isin(list("02468"))
+    revised["fundamentals"].loc[restated, ["gp", "ebit"]] *= 1.8
+    third = train.train(build_lake(tmp_path / "revised", revised), tmp_path,
+                        min_train_months=MIN, model_names=names, log=quiet, ablate=())
+    moved = third["models"]["xgb"]["stability"]
+    assert not moved["identical"] and moved["rank_correlation"] < 1
+    assert 0 < moved["top20_shared"] <= 1 and moved["previous"] == second["trained_at"]
+    cli._print_ml_report(third)
+    assert "of its top 20" in capsys.readouterr().out
+
+    strategy = strategies.make("ml-stocks", {"model": "xgb_avg", "top_n": "5", "keep_rank": "10"})
+    assert len(backtest.screen(strategy, data)[2]) == 5
+    assert "average of" in strategy.status(data)

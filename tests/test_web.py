@@ -255,7 +255,7 @@ def test_screener_ranks_with_a_trained_model(start):
     at = run()
     by_label(at.sidebar.selectbox, "Strategy").set_value("ml-stocks").run()
     assert not at.exception and not any("ml.py" in e.value for e in at.error)
-    assert any("Gradient-boosted trees (XGBoost) trained" in c.value for c in at.caption)
+    assert any("Trees, average of 5 trained" in c.value for c in at.caption)
     by_label(at.button, "Run backtest").click().run()
     assert not at.exception
     assert "CAGR" in [m.label for m in at.metric]

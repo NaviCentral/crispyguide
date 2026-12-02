@@ -192,7 +192,7 @@ class StockFactorParams:
         "A veto: drop any stock this trained model ranks in its worst fifth before picking. "
         "The models are better at spotting stocks to avoid than at picking winners. "
         "Backtests then start when the model's predictions do.",
-        choices=("none", "xgb", "ridge", "xgb_3m"),
+        choices=("none", "xgb", "ridge", "xgb_3m", "xgb_avg"),
     )
     max_sector: float = max_sector_param()
     weighting: str = weighting_param()
@@ -571,16 +571,18 @@ class EtfRotation:
 
 # ---------------------------------------------------------------- model-ranked stocks
 
-ML_MODELS = ("xgb", "ridge", "xgb_3m")
+ML_MODELS = ("xgb_avg", "xgb", "ridge", "xgb_3m")
 
 
 @dataclass(frozen=True)
 class MlStockParams:
     model: str = param(
-        "xgb",
-        "Which trained model ranks the stocks. xgb: gradient-boosted trees. ridge: a linear "
-        "model, the baseline the trees have to beat. xgb_3m: the same trees taught to rank "
-        "returns over three months, not one: a ranking that changes more slowly.",
+        "xgb_avg",
+        "Which trained model ranks the stocks. xgb_avg: five gradient-boosted tree models "
+        "averaged, whose top picks move less when the data is revised than one model's do. "
+        "xgb: one of the five. ridge: a linear model, the baseline the trees have to beat. "
+        "xgb_3m: trees taught to rank returns over three months, not one: a ranking that "
+        "changes more slowly.",
         choices=ML_MODELS,
     )
     top_n: int = param(20, "Number of stocks held.")

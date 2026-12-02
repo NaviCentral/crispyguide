@@ -782,6 +782,21 @@ def _print_ml_report(report: dict) -> None:
                  f"{versus(a[f'{months}m'])}." for months in (1, SLOW) if f"{months}m" in a]
         print(f"\n{m['title']} against {report['models'][a['model']]['title']}, on the "
               f"months both ranked. {' '.join(parts)}")
+    moved = [m for m in report["models"].values() if m.get("stability")]
+    if moved:
+        print("\nHow far this training moved each model's picks from the one before, on the "
+              "months both ranked (the same data gives the same picks; revisions to the "
+              "history move them):")
+    for m in moved:
+        s = m["stability"]
+        since = (s.get("previous") or "")[:10]
+        if s["identical"]:
+            print(f"{m['title']:<36}unchanged since {since}")
+        else:
+            tops = ", ".join(f"{s[f'top{n}_shared'] * n:.1f} of its top {n}"
+                             for n in (20, 100) if f"top{n}_shared" in s)
+            print(f"{m['title']:<36}{tops} are the same names as on {since}; rank "
+                  f"correlation {s['rank_correlation']:.3f}")
     for group, a in report.get("ablations", {}).items():
         _print_ml_ablation(group, a)
     for m in report["models"].values():
@@ -1045,7 +1060,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("tickers", nargs="*", help="with show: also these stocks' warnings")
     p.add_argument("--by-size", action="store_true",
                    help="with study: also for companies under and over $2bn")
-    p.add_argument("--model", default="xgb", choices=("xgb", "ridge", "xgb_3m", "none"),
+    p.add_argument("--model", default="xgb",
+                   choices=("xgb", "ridge", "xgb_3m", "xgb_avg", "none"),
                    help="with study: the model whose ranking flagged stocks are compared "
                         "within (default xgb)")
     p.set_defaults(fn=cmd_flags)

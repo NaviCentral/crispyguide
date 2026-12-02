@@ -36,6 +36,7 @@ QUANTILES = 5
 SLOW = features.SLOW_MONTHS
 HORIZONS = (1, SLOW)  # months of return every model's ranking is scored against
 SLOW_EVALUATION = f"evaluation_{SLOW}m"
+TOPS = (20, 100)  # how many of a model's top picks are compared between two trainings
 KEPT = (*INFO, "mom_12_1", "earnings_yield", "book_to_market", "gross_profitability")
 
 
@@ -184,6 +185,52 @@ def ablation(frame: pd.DataFrame, monthly: pd.DataFrame, without: pd.DataFrame,
             **compared}
 
 
+def stability(old: pd.DataFrame, new: pd.DataFrame) -> dict | None:
+    """How far a retraining moved a model's predictions, over the months and stocks
+    both trainings predicted: whether they are identical, the rank correlation
+    month by month, and the share of the top 20 and top 100 that are the same
+    names. On the same data a retraining changes nothing; what moves the
+    predictions is the vendor revising the history. None with nothing in common."""
+    frames = []
+    for frame in (old, new):
+        frame = frame[["date", "ticker", "prediction"]].copy()
+        frame["date"] = pd.to_datetime(frame["date"]).dt.as_unit("ns")
+        frame["ticker"] = frame["ticker"].astype(object)
+        frames.append(frame)
+    both = frames[0].merge(frames[1], on=["date", "ticker"], suffixes=("_old", "_new"))
+    if both.empty:
+        return None
+    months = both.groupby("date")
+
+    def shared(month: pd.DataFrame, count: int) -> float:
+        count = min(count, len(month))
+        before = set(month.nlargest(count, "prediction_old")["ticker"])
+        return len(before & set(month.nlargest(count, "prediction_new")["ticker"])) / count
+
+    correlation = months.apply(
+        lambda m: m["prediction_old"].rank().corr(m["prediction_new"].rank()),
+        include_groups=False)
+    out = {"months": int(months.ngroups),
+           "identical": bool((both["prediction_old"] == both["prediction_new"]).all()),
+           "rank_correlation": float(correlation.mean())}
+    for count in TOPS:
+        out[f"top{count}_shared"] = float(months.apply(
+            lambda m, count=count: shared(m, count), include_groups=False).mean())
+    return out
+
+
+def _moved(folder: Path, predictions: pd.DataFrame) -> dict | None:
+    """stability() against the training already saved in `folder`, if there is one."""
+    try:
+        before = pd.read_parquet(folder / "predictions.parquet",
+                                 columns=["date", "ticker", "prediction"])
+        previous = json.loads((folder / "meta.json").read_text()).get("trained_at")
+    except (OSError, ValueError, KeyError):
+        return None
+    moved = stability(before, predictions)
+    return None if moved is None else {"previous": previous, **moved}
+
+
 def _json(value):
     if isinstance(value, (pd.Timestamp, datetime)):
         return str(value.date())
@@ -200,7 +247,9 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
     `ablate`, the first model and any slow one are trained once more the other way
     (without a group they use, or with a candidate they don't) to show what the
     group adds. Every model is scored against the next month's return and the
-    next three months', and a slow model is compared with the first on both."""
+    next three months', and a slow or averaged model is compared with the first
+    on both. Where an earlier training is saved, each model's report says how
+    far this one moved its predictions (stability())."""
     calendar = data.calendar
     signals = [d for d in rebalance_dates(calendar, "monthly") if calendar.get_loc(d) >= WARMUP]
     log(f"building features for {len(signals)} month ends")
@@ -256,18 +305,24 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
             "evaluation": summary, SLOW_EVALUATION: slow,
             "windows": wf.windows.to_dict(orient="records"),
         }
+        predicted = scored.loc[scored["prediction"].notna(),
+                               ["date", "ticker", *KEPT, "prediction"]]
+        moved = _moved(root / name, predicted)
+        if moved:
+            meta["stability"] = moved
         new = root / f"{name}.new"
         shutil.rmtree(new, ignore_errors=True)
         new.mkdir()
         final.save(new)
-        scored.loc[scored["prediction"].notna(), ["date", "ticker", *KEPT, "prediction"]] \
-            .to_parquet(new / "predictions.parquet", index=False)
+        predicted.to_parquet(new / "predictions.parquet", index=False)
         monthly.to_parquet(new / "evaluation.parquet", index=False)
         (new / "meta.json").write_text(json.dumps(meta, indent=1, default=_json))
         replace_folder(new, root / name)
         entry = {"title": MODELS[name].title, "horizon_months": horizon, "evaluation": summary,
                  SLOW_EVALUATION: slow,
                  "importance": dict(list(final.importance().items())[:8])}
+        if moved:
+            entry["stability"] = moved
         report["models"][name] = entry
         log(f"{name}: mean IC {summary.get('mean_ic', float('nan')):.3f} over "
             f"{summary['months']} months")
@@ -294,9 +349,10 @@ def train(data: Dataset, data_dir: Path, device: str = "cpu",
     trained = list(report["models"])
     first = trained[0] if trained else None
     for name in trained[1:]:
-        if MODELS[name].horizon == MODELS[first].horizon:
+        if (MODELS[name].horizon == MODELS[first].horizon
+                and getattr(MODELS[name], "members", 1) == 1):
             continue
-        # The same months, the same returns: only what each was taught to rank differs.
+        # The same months, the same returns: only how each was trained differs.
         against = {f"{months}m": paired(scores[name][months], scores[first][months], months)
                    for months in HORIZONS}
         against = {key: compared for key, compared in against.items() if compared}
