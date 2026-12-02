@@ -98,17 +98,45 @@ def tidy(passage: str) -> str:
 # ---------------------------------------------------------------- building
 
 
-def _read(root: Path, cik: int, accession: str) -> dict:
-    """A report's sections, tried again when the NAS doesn't answer."""
+def _again(read):
+    """Call `read`, trying again when the NAS doesn't answer."""
     import time
 
     for wait in (*RETRIES, None):
         try:
-            return corpus.parts(root, cik, accession)
+            return read()
+        except FileNotFoundError:
+            raise
         except OSError:
             if wait is None:
                 raise
             time.sleep(wait)
+
+
+def _read(root: Path, cik: int, accession: str) -> dict:
+    """A report's sections."""
+    return _again(lambda: corpus.parts(root, cik, accession))
+
+
+def _vectors(root: Path, cik: int, accession: str, passages: int) -> np.ndarray | None:
+    """A report's passage vectors, if they were made and match its passages. The NAS
+    going away is an error, not a report without vectors."""
+    cached = root / "vectors" / f"{int(cik):010d}" / f"{accession}.npz"
+
+    def load():
+        try:
+            with np.load(cached) as saved:
+                return saved["vectors"].astype(np.float32)
+        except FileNotFoundError:
+            return None
+
+    try:
+        held = _again(load)
+    except OSError:
+        raise
+    except Exception:  # a damaged file: as if it had no vectors
+        return None
+    return held if held is not None and len(held) == passages else None
 
 
 def _shard(job) -> dict:
@@ -130,6 +158,9 @@ def _shard(job) -> dict:
         for r in reports:  # oldest first
             try:
                 parts = _read(root, r["cik"], r["accession"])
+                passages = text.passages(parts["risk"])[:MAX_PASSAGES]
+                now = (_vectors(root, r["cik"], r["accession"], len(passages))
+                       if passages else None)
                 in_a_row = 0
             except Exception as exc:  # it says nothing, and nor can the next: but say so
                 unreadable.append(f"{r['ticker']} {r['accession']}: {type(exc).__name__}: "
@@ -143,17 +174,6 @@ def _shard(job) -> dict:
             row = {"cik": int(r["cik"]), "accession": r["accession"], "ticker": r["ticker"],
                    "filed": r["filed"], "risk": tidy(parts["risk"]), "mdna": tidy(parts["mdna"]),
                    "compared": False}
-            passages = text.passages(parts["risk"])[:MAX_PASSAGES]
-            now = None
-            cached = root / "vectors" / f"{int(r['cik']):010d}" / f"{r['accession']}.npz"
-            if passages and cached.exists():
-                try:
-                    with np.load(cached) as saved:
-                        held = saved["vectors"].astype(np.float32)
-                    if len(held) == len(passages):
-                        now = held
-                except Exception:
-                    now = None
             period = pd.Timestamp(r["period"] or r["filed"])
             usable = (now is not None and before is not None and measures.MIN_GAP_DAYS
                       <= (period - before_period).days <= measures.MAX_GAP_DAYS)
