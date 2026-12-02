@@ -29,11 +29,14 @@ Where it is going, in order:
    ([What is changing](#what-is-changing)).
 3. **What companies are saying.** How often a phrase or an idea appears in
    annual reports over the years, and which newly added risks are spreading.
-4. **How things are connected.** Companies that describe themselves alike or
-   name each other, stocks that have started to move together, and what each
-   responds to among rates, credit, oil and gold.
-5. **Letting the machine look.** A scan for one series moving before another,
-   found on one half of history and confirmed on the other.
+4. **How things are connected.** Built: stocks that move together, what each
+   responds to among rates, credit, oil, gold and the dollar, and companies
+   whose reports read alike or name each other
+   ([How things are connected](#how-things-are-connected)).
+5. **Letting the machine look.** Built: a scan for one thing moving before
+   another, found on one half of history and confirmed on the other, with the
+   number that pass by luck measured beside it
+   ([Letting the machine look](#letting-the-machine-look)).
 
 ## How it fits together
 
@@ -247,6 +250,129 @@ have to hold in both halves of its history.
 cg market                                   # every gauge, and what is furthest from normal
 cg market show warned --sector Energy       # one gauge: its history, and what followed
 cg market list                              # the gauges and what they mean
+```
+
+### How things are connected
+
+The **Connections** tab (and `cg links`) asks two things of the stocks ranked at
+the latest close, from their prices alone.
+
+**What moves together.** Each stock's daily returns over the past year have the
+market's part taken out, and what is left is compared with every sector's
+average and with every other stock:
+
+- the sector a stock *trades like*, which is not always its own, and the one it
+  traded like a year before;
+- its closest company: the stocks whose moves were most like its own;
+- groups that move as one, sorted by behaviour alone and then described by what
+  is in them. A stock too loosely tied to any group is in none.
+
+At the close on 1 December 2026, 202 of 1,769 stocks traded more like another
+sector than their own. Verizon, AT&T and T-Mobile traded like consumer staples
+(AT&T and T-Mobile had traded like utilities a year earlier), as did McDonald's
+and Waste Management. The tightest groups were the regulated utilities (45
+stocks), the oil producers (61), and the railways and truckers (26); a group of
+103, two thirds of them technology companies and mostly semiconductors, also
+held Caterpillar and GE Vernova. Exxon's closest company was Chevron (a
+correlation of 0.85 once the market is taken out).
+
+**What responds to what.** Each stock's and each sector's weekly returns over
+three years are set against six things at once: the market, the 10-year
+Treasury yield, the Baa credit spread, oil, gold and the dollar. The answer is
+the move that went with a typical week's rise in each, the others held still:
+
+| Sector | The market | Rates | Oil | Gold |
+|---|---|---|---|---|
+| Basic Materials | +1.8% | | | +0.9% |
+| Communication Services | +1.7% | | | |
+| Consumer Cyclical | +2.0% | -0.5% | | |
+| Consumer Defensive | +0.9% | -0.3% | | |
+| Energy | +1.4% | | +1.8% | |
+| Healthcare | +2.1% | -0.6% | | |
+| Industrials | +2.2% | | | |
+| Technology | +3.1% | | | |
+| Utilities | +0.8% | -0.5% | | +0.3% |
+
+A blank is a link that can't be told from chance; credit spreads and the dollar
+were blank for every sector. Stock by stock it is sharper: a typical week's
+rise in oil went with +3.5% for Chord Energy (t 11.6) and -2.6% to -3.5% for
+the airlines, and a typical week's rise in the 10-year yield with -2.2% to
+-2.6% for the homebuilders (t about -4). These describe the past three years,
+and they change.
+
+**In their own words** uses the annual reports instead ([below](#what-companies-are-saying)).
+
+**On the Portfolio tab**, the same arithmetic says how many separate bets an
+account's holdings amount to: how many unrelated holdings of equal risk would
+be as diversified, the market's part aside. Twenty stocks that move together
+are one bet; twenty unrelated ones are twenty. It also names the holdings that
+move together.
+
+```
+cg links                       # unlike their sector, changed, groups, sector responses
+cg links show XOM              # one stock: what it trades like, moves with, responds to
+cg links driver oil            # the stocks that rise and fall most with oil
+```
+
+### Letting the machine look
+
+The pages above answer questions someone thought to ask. `cg scan --run` (and
+the Study tab's fourth page) asks the rest, two ways:
+
+- **One thing before another.** Every gauge, as a reading and as a change over
+  three months, for the market and for each sector, against what came next: the
+  average stock's return over 3 and 12 months, a sector's against the average,
+  and what each style then paid.
+- **Where an input pays.** The return gap between the best and worst fifth of
+  stocks on each model input, among stocks low on a second measure and among
+  those high on it.
+
+A relation passes only if it shows in the first half of its months (a
+t-statistic of 2.5) and again, with the same sign, in the second (2.0).
+Thousands of pairs are tried, so some pass by luck, and how many is measured,
+not assumed: the same search is run on scrambled data, each outcome shifted by
+years against the gauges, which breaks any real link and leaves every series
+as smooth as it was. For "where", the split is dealt out afresh among each
+month's stocks.
+
+Run on 2 December 2026:
+
+| Search | Pairs tried | Passed | On scrambled data, average | At most |
+|---|---|---|---|---|
+| One thing before another | 2,490 | 73 | 18.6 | 25 |
+| Where an input pays | 117 | 0 | 0.0 | 0 |
+
+So there is something there: about four times what chance finds on average,
+and three times the most it found. About 19 of the 73 are still expected to be
+luck, and nothing says which. The scrambled count is
+as high as it is because readings that drift for years and returns that overlap
+make ordinary t-statistics too generous, even with the usual corrections; that
+is why it is the yardstick. The strongest that passed:
+
+| A high reading of | Was followed by | t, first half | t, second half | After high readings | After low |
+|---|---|---|---|---|---|
+| Companies issuing shares | calm stocks beating volatile ones over the next year | 6.0 | 3.9 | +19.6% | -8.6% |
+| Companies with two or more warnings | the average stock over the next year | -3.6 | -4.4 | +0.1% | +20.8% |
+| Buyers among insiders trading | the average stock over the next year | 3.6 | 3.4 | +21.3% | +8.8% |
+| Short interest in Industrials, by value | Industrials against the average stock, next 3 months | -3.2 | -5.1 | -1.0% | +1.6% |
+| Credit spread above its low | the past year's winners over the next year | -3.7 | -4.3 | -1.6% | +9.4% |
+
+No conditional relation passed: none of the 21 inputs pays reliably more where
+size, volatility, short interest, momentum, cheapness or debt is high than
+where it is low. The scan also reads off **what the model learned** about each
+input alone. It places the cheapest tenth of stocks by earnings yield at 0.70
+of the way up its ranking and the dearest at 0.25, and the least volatile
+tenth at 0.56 against 0.24 for the most. For momentum and for distance from
+the 52-week high it likes the middle and marks down both ends.
+
+Every relation is kept from the scan that first passed it, with how it fares in
+the scans after: one that goes on passing as months are added is worth more
+than one that passed once. The 73 are on record from 2 December 2026.
+
+```
+cg scan --run          # scan afresh, and record what passed
+cg scan                # the last scan: what passed, what chance finds, what the model learned
+cg scan --all          # the strongest pairs tried, passed or not
 ```
 
 ### Studying a condition
@@ -1227,6 +1353,8 @@ call runs here, on the server, and only reads:
 | `describe_tables`, `run_sql` | Look up columns; run one SELECT on the sandboxed lake (row cap, 30 s limit) |
 | `list_strategies`, `screen`, `backtest`, `list_backtests` | The research code; backtests are saved like any other run |
 | `market` | The [observatory](#observatory)'s gauges: every reading against its own history, what is furthest from normal, and what followed readings like today's |
+| `connections`, `scan` | Which stocks move together and what each responds to; what the machine's own search found, and how much of it chance would |
+| `report_phrase`, `report_themes` | How many companies' annual reports use a phrase, by year and sector; which newly written risks are spreading |
 | `list_measures`, `study`, `findings` | What followed when stocks met a condition, and the findings recorded. A study is counted as a look |
 | `holdings`, `portfolio_risk`, `trade_list` | The portfolio code; a trade list is a calculation, never saved or traded |
 
@@ -1278,10 +1406,12 @@ updated in place whenever its instructions or tools change in
 | `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel and gauges, scheduled favourites |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel, gauges and connections, scheduled favourites |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
 | `cg market` / `show NAME [--sector S]` / `list` | Gauges of what is changing, each against its own history; what followed readings like today's |
+| `cg links` / `show TICKER` / `driver NAME` | Which stocks move together, and what each responds to |
+| `cg scan [--run] [--all]` | The machine's own search for relations, set against what chance finds |
 | `cg study run "CONDITION"` / `measures` / `refresh` | What followed when stocks met a condition, against those that didn't |
 | `cg findings` / `show NAME` / `looks` / `drop NAME` | The findings recorded, and how each has done since it was found |
 | `cg strategies` | List strategies and their parameters |

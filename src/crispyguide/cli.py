@@ -1119,9 +1119,9 @@ def cmd_scan(settings, args) -> int:
             print(f"  {r['input']:<22}likes {r['likes']:<11}{tenths}")
     kept = findings.relations(data_dir)
     if len(kept):
-        print(f"\nRelations on record ({len(kept)}): found, and how they have fared in the "
-              "scans since")
-        for r in kept.itertuples():
+        print(f"\nRelations on record ({len(kept)}; the first {min(len(kept), args.top)}): "
+              "found, and how they have fared in the scans since")
+        for r in kept.head(args.top).itertuples():
             print(f"  {r.found_at[:10]}  passed {r.passed} of {r.scans} scans"
                   f"{'' if r.passing else ' (not the last)'}  {r.what}")
     return 0
