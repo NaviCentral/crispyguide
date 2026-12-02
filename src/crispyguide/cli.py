@@ -170,6 +170,14 @@ def cmd_schedule(settings, args) -> int:
             track.run(settings)
         except Exception:
             log.exception("forward tracking crashed; the month can still be recorded tomorrow")
+        # Have the observatory's panel of measures ready for the day's questions.
+        try:
+            from .observatory import measures
+
+            measures.run(settings)
+        except Exception:
+            log.exception("the observatory's panel wasn't rebuilt; the Study tab will "
+                          "build it when first opened")
         # Then the favourites due today, against fresh data and holdings.
         try:
             from .ask import schedule
@@ -724,6 +732,151 @@ def cmd_flags(settings, args) -> int:
     return 0
 
 
+def _cell(value, fmt: str) -> str:
+    return "" if value is None or value != value else format(value, fmt)
+
+
+def _print_study(result, lines) -> None:
+    import textwrap
+
+    spec = result.spec
+    print(f"Condition: {spec.condition.strip()}"
+          + (f"\nAmong:     {spec.among.strip()}" if spec.among.strip() else "")
+          + ("\nCounted only in the month a stock starts to meet it." if spec.entered else ""))
+    for line in lines:
+        print()
+        print(textwrap.fill(line, 96))
+    print(f"\n{'after':<11}{'months':>7}{'stocks':>8}{'met it':>9}{'the rest':>10}{'gap':>9}"
+          f"{'t':>7}{'comparable':>12}{'t':>7}{'scored alike':>14}{'t':>7}")
+    for r in result.horizons.to_dict("records"):
+        label = "1 month" if r["horizon"] == 1 else f"{r['horizon']} months"
+        print(f"{label:<11}{r['months']:>7}{_cell(r['stocks'], '.0f'):>8}"
+              f"{_cell(r['met_return'], '.1%'):>9}{_cell(r['rest_return'], '.1%'):>10}"
+              f"{_cell(r['gap'], '+.1%'):>9}{_cell(r['t'], '.1f'):>7}"
+              f"{_cell(r['comparable'], '+.1%'):>12}{_cell(r['comparable_t'], '.1f'):>7}"
+              f"{_cell(r['alike'], '+.1%'):>14}{_cell(r['alike_t'], '.1f'):>7}")
+    print("Returns and gaps are a year. Comparable: stocks of the same sector and size that "
+          "didn't meet it.")
+    over = "month" if spec.horizon == 1 else f"{spec.horizon} months"
+    print(f"\nBy company size, over the next {over}:")
+    print(f"{'':<16}{'months':>7}{'stocks':>8}{'gap':>9}{'t':>7}{'scored alike':>14}{'t':>7}")
+    for r in result.sizes.to_dict("records"):
+        print(f"{r['size']:<16}{r['months']:>7}{_cell(r['stocks'], '.0f'):>8}"
+              f"{_cell(r['gap'], '+.1%'):>9}{_cell(r['t'], '.1f'):>7}"
+              f"{_cell(r['alike'], '+.1%'):>14}{_cell(r['alike_t'], '.1f'):>7}")
+    if len(result.latest):
+        shown = result.latest["ticker"].head(40)
+        more = len(result.latest) - len(shown)
+        print(f"\nMeeting it at {result.summary['latest']}, largest first: "
+              + ", ".join(shown) + (f" and {more} more" if more else ""))
+
+
+@_research_command
+def cmd_study(settings, args) -> int:
+    from .observatory import expression, findings, measures, study
+    from .research.data import Dataset
+
+    data = Dataset(settings.lake)
+    if args.action == "refresh":
+        measures.refresh(data, settings.data_dir, force=True)
+        panel = measures.panel(data, settings.data_dir)
+        print(f"panel rebuilt: {panel.meta['rows']:,} stock-months, {panel.meta['months']} "
+              f"month ends from {panel.meta['from']} to {panel.meta['to']}")
+        return 0
+    panel = measures.panel(data, settings.data_dir)
+    if args.action == "measures":
+        known, covered = measures.catalogue(), panel.coverage()
+        print("What a condition can use. Each is as known at the month end; a stock with "
+              "no value doesn't meet a condition on it.")
+        for section, names in measures.SECTIONS.items():
+            print(f"\n{section}")
+            for name in names:
+                since = f"  (from {covered[name][:7]})" if name in covered else "  (no values)"
+                print(f"  {name:<22}{known[name]}{since}")
+        print("\nFunctions")
+        for text in expression.FUNCTIONS.values():
+            print(f"  {text}")
+        print('\nJoin comparisons with and, or, not. 20% means 0.2. Example:\n'
+              '  cg study run "shi_ratio > 10% and pct(mom_12_1) < 0.2"')
+        return 0
+    if not args.condition:
+        raise ValueError('give a condition, such as: cg study run "shi_ratio > 0.2"')
+    spec = study.Spec(args.condition, args.among or "", args.entered, args.horizon,
+                      args.since, args.until)
+    result = study.run(panel, spec)
+    looks = findings.note_look(settings.data_dir, result, "cli")
+    _print_study(result, study.describe(result, looks))
+    if args.save:
+        findings.save(settings.data_dir, args.save, args.note or "", result)
+        print(f"\nrecorded as the finding {args.save!r}: `cg findings show` follows it from "
+              "here on")
+    return 0
+
+
+@_research_command
+def cmd_findings(settings, args) -> int:
+    import textwrap
+
+    from .observatory import findings, measures, study
+    from .research.data import Dataset
+
+    data_dir = settings.data_dir
+    if args.action == "looks":
+        table = findings.looks(data_dir, args.limit)
+        print(f"{findings.looks_since_last(data_dir)} different conditions looked at since "
+              "the last finding. The latest:")
+        for r in table.to_dict("records"):
+            print(f"  {r['looked_at'][:16]}  {r['source']:<5}{_cell(r['gap'], '+.1%'):>8}"
+                  f"{_cell(r['t'], '.1f'):>6}  {r['condition']}"
+                  + (f"  [among {r['among']}]" if r["among"] else "")
+                  + ("  [entered]" if r["entered"] else ""))
+        return 0
+    if args.action == "drop":
+        if not args.name:
+            raise ValueError("which finding? cg findings drop NAME")
+        findings.drop(data_dir, args.name)
+        print(f"dropped {args.name}; it stays in the record, marked as dropped")
+        return 0
+    panel = measures.panel(Dataset(settings.lake), data_dir)
+    if args.action == "show":
+        if not args.name:
+            raise ValueError("which finding? cg findings show NAME")
+        found = findings.finding(data_dir, args.name)
+        was = found["result"]["summary"]
+        print(f"{found['name']}" + ("" if found["active"] else " (dropped)")
+              + f": found {found['found_at'][:10]} with data through {found['seen_through']}, "
+              f"the best of {found['looks']} condition"
+              f"{'' if found['looks'] == 1 else 's'} looked at.")
+        if found["note"]:
+            print(textwrap.fill(found["note"], 96))
+        print(f"Condition: {found['condition']}"
+              + (f"\nAmong:     {found['among']}" if found["among"] else ""))
+        print(f"\nWhen found: {_cell(was['gap'], '+.1%')} a year against the rest over "
+              f"{was['months']} months (t {_cell(was['t'], '.1f')}).")
+        after = findings.since_found(panel, found)
+        if after is None:
+            print("Since found: no month end yet.")
+        else:
+            print("\nSince found (month ends after that close only):")
+            _print_study(after, study.describe(after))
+        return 0
+    table = findings.summary(panel, data_dir)
+    if table.empty:
+        print('No findings recorded yet. Record one with: cg study run "CONDITION" --save NAME')
+        return 0
+    print(f"{'finding':<28}{'found':>11}{'looks':>6}{'months':>7}{'gap':>8}{'t':>6}"
+          f"{'  since: months':>16}{'gap':>8}{'t':>6}{'  now':>6}")
+    for r in table.to_dict("records"):
+        name = r["finding"] + ("" if r["active"] else " (dropped)")
+        print(f"{name:<28}{r['found']:>11}{r['looks']:>6}{r['months']:>7}"
+              f"{_cell(r['gap'], '+.1%'):>8}{_cell(r['t'], '.1f'):>6}{r['months_since']:>16}"
+              f"{_cell(r['gap_since'], '+.1%'):>8}{_cell(r['t_since'], '.1f'):>6}"
+              f"{_cell(r['meeting_now'], '.0f'):>6}")
+    print("gap: the return of stocks meeting the condition less the rest's, a year, at each "
+          "finding's own horizon. since: on month ends after it was found.")
+    return 0
+
+
 def _print_ml_scores(report: dict, key: str) -> None:
     print(f"{'':<36}{'months':>7}{'mean IC':>9}{'t-stat':>8}{'IC > 0':>8}"
           f"{'best-worst':>12}{'best-avg':>10}")
@@ -1065,6 +1218,33 @@ def main(argv: list[str] | None = None) -> int:
                    help="with study: the model whose ranking flagged stocks are compared "
                         "within (default xgb)")
     p.set_defaults(fn=cmd_flags)
+
+    p = sub.add_parser("study", help="what followed when a condition was met, against the "
+                                     "stocks that didn't meet it")
+    p.add_argument("action", choices=("run", "measures", "refresh"),
+                   help="run: study a condition. measures: what a condition can use. "
+                        "refresh: rebuild the panel of measures now")
+    p.add_argument("condition", nargs="?",
+                   help='with run: in quotes, such as "shi_ratio > 0.2 and pct(mom_12_1) < 0.2"')
+    p.add_argument("--among", metavar="CONDITION",
+                   help="keep to stocks meeting this, for both sides of the comparison")
+    p.add_argument("--entered", action="store_true",
+                   help="count a stock only in the month it starts to meet the condition")
+    p.add_argument("--horizon", type=int, default=3, choices=(1, 3, 6, 12),
+                   help="months of return the headline is for (default 3)")
+    p.add_argument("--since", help="first month end to use, YYYY-MM-DD")
+    p.add_argument("--until", help="last month end to use, YYYY-MM-DD")
+    p.add_argument("--save", metavar="NAME", help="record the result as a finding")
+    p.add_argument("--note", help="with --save: why it might be so, or what prompted it")
+    p.set_defaults(fn=cmd_study)
+
+    p = sub.add_parser("findings", help="the findings recorded, and how each has done since")
+    p.add_argument("action", choices=("list", "show", "drop", "looks"), nargs="?", default="list",
+                   help="list: every finding. show NAME: one, on the months since. drop "
+                        "NAME: retire it. looks: the conditions looked at lately")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--limit", type=int, default=30, help="with looks: how many (default 30)")
+    p.set_defaults(fn=cmd_findings)
 
     p = sub.add_parser("track", help="forward tracking: each strategy's month-end picks, "
                                      "recorded at the time, and how they've done")
