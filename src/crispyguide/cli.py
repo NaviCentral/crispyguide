@@ -817,12 +817,12 @@ def _print_gauges(rows, known, sector: bool = False) -> None:
     from .observatory import gauges
 
     lead = f"{'sector':<24}" if sector else ""
-    print(f"  {lead}{'gauge':<34}{'now':>10}{'above':>7}{'of months':>11}{'3 months ago':>14}"
+    print(f"  {lead}{'gauge':<40}{'now':>10}{'above':>7}{'of months':>11}{'3 months ago':>14}"
           f"{'a year ago':>12}")
     for r in rows.to_dict("records"):
         g = known[r["gauge"]]
         lead = f"{r['sector']:<24}" if sector else ""
-        print(f"  {lead}{r['title'][:33]:<34}{gauges.show(g, r['latest']):>10}"
+        print(f"  {lead}{r['title'][:39]:<40}{gauges.show(g, r['latest']):>10}"
               f"{r['percentile']:>7.0%}{r['months'] - 1:>11}"
               f"{gauges.show(g, r['ago_3m']):>14}{gauges.show(g, r['ago_12m']):>12}"
               + ("  (stale)" if r["stale"] else ""))

@@ -549,11 +549,18 @@ def followed(gauges: Gauges, name: str, sector: str | None = None) -> dict | Non
             episode += 1
         labels[date], last = episode, date
     labels = pd.Series(labels, dtype=int)
+    # The run of such months leading up to today is today's own spell, not an earlier one.
+    running = 0
+    if last is not None and order[series.index[-1]] - order[last] <= EPISODE_GAP:
+        current = labels == labels.iloc[-1]
+        running = int(current.sum())
+        labels, alike = labels[~current], alike[~current.to_numpy()]
     source = (gauges.market if sector is None
               else gauges.sectors.xs(sector, level="sector"))
     ahead = {}
     for months in AHEAD:
-        outcome = source[f"ahead_{months}m"].dropna()
+        # Set against the months the gauge itself covers, not the market's whole history.
+        outcome = source[f"ahead_{months}m"].reindex(series.index).dropna()
         after = outcome.reindex(alike.index).dropna()
         each = after.groupby(labels.reindex(after.index)).mean()
         ahead[months] = {
@@ -564,7 +571,7 @@ def followed(gauges: Gauges, name: str, sector: str | None = None) -> dict | Non
             "best": float(each.max()) if len(each) else None}
     starts = labels.groupby(labels).apply(lambda part: part.index[0])
     return {"gauge": name, "sector": sector, "side": "high" if high else "low",
-            "widened": widened, "alike": int(len(alike)),
+            "widened": widened, "alike": int(len(alike)), "running": running,
             "episodes": int(labels.nunique()) if len(labels) else 0,
             "began": [str(pd.Timestamp(d).date())[:7] for d in starts], "ahead": ahead,
             "standing": stand}
@@ -593,13 +600,16 @@ def describe(gauges: Gauges, name: str, sector: str | None = None) -> list[str]:
     high = found["side"] == "high"
     what = (f"in the {'top' if high else 'bottom'} twentieth of its history"
             if found["widened"] else f"this {found['side']} or {'higher' if high else 'lower'}")
+    lately = (f"It has been {what} for {found['running']} of the latest months. "
+              if found["running"] else "")
     if not found["alike"]:
-        lines.append(f"It has not been {what} before.")
+        lines.append(f"{lately}It had not been before.")
         return lines
     times = found["episodes"]
-    lines.append(f"It was {what} in {found['alike']} earlier months, in {times} separate "
-                 f"spell{'' if times == 1 else 's'} (beginning "
-                 f"{', '.join(found['began'][:8])}{' ...' if times > 8 else ''}).")
+    opening = (f"{lately}Before that it was in {found['alike']} months" if lately
+               else f"It was {what} in {found['alike']} earlier months")
+    lines.append(f"{opening}, in {times} separate spell{'' if times == 1 else 's'} "
+                 f"(beginning {', '.join(found['began'][:8])}{' ...' if times > 8 else ''}).")
     subject = (f"{sector} stocks returned, against the average stock," if sector
                else "the average stock returned")
     for months, a in found["ahead"].items():

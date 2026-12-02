@@ -94,6 +94,21 @@ def test_what_followed_counts_separate_spells_not_months():
     assert "by spell, from -10.0% to +6.0%" in text
     assert "3 spells is too few to expect the same again" in text
 
+    assert found["running"] == 0
+    # Months like today's that lead up to today are today's spell, not an earlier one.
+    lately = values.copy()
+    lately[[116, 118, 119]] = 0.93
+    found = gauges.followed(made(lately, ahead_3m=ahead), "up_1m")
+    assert (found["alike"], found["episodes"], found["running"]) == (16, 3, 3)
+    text = " ".join(gauges.describe(made(lately, ahead_3m=ahead), "up_1m"))
+    assert ("It has been this high or higher for 3 of the latest months. Before that it was "
+            "in 16 months, in 3 separate spells") in text
+    # The usual return is taken over the gauge's own months, not the market's whole history.
+    recent = made(values, ahead_3m=ahead)
+    recent.market.loc[MONTHS[:30], "up_1m"] = np.nan
+    assert gauges.followed(recent, "up_1m")["ahead"][3]["usual"] == pytest.approx(
+        ahead[30:].mean())
+
     # A record reading has no equal: the top twentieth of its history stands in.
     values[-1] = 0.99
     found = gauges.followed(made(values, ahead_3m=ahead), "up_1m")
