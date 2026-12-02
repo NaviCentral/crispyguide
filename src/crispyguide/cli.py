@@ -1083,7 +1083,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("ml", help="train and check the models behind the ml-stocks strategy")
     actions = p.add_subparsers(dest="action", required=True)
-    a = actions.add_parser("train", help="train walk-forward and save the models (a minute or two)")
+    a = actions.add_parser("train", help="train walk-forward and save the models (over an hour "
+                                         "on full history, on a GPU)")
     a.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto",
                    help="where XGBoost trains (default: the GPU if there is one)")
     a.add_argument("--min-train-months", type=int, default=24, metavar="N",

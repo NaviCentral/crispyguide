@@ -38,6 +38,7 @@ RECORD_WINDOW = 3  # trading days after the trade date that a month can still be
 DEFAULT_TRACKS = (
     ("stock-factors", "stock-factors", {}),
     ("etf-rotation", "etf-rotation", {}),
+    ("ml-stocks xgb_avg", "ml-stocks", {"model": "xgb_avg"}),
     ("ml-stocks xgb", "ml-stocks", {"model": "xgb"}),
     ("ml-stocks ridge", "ml-stocks", {"model": "ridge"}),
 )
@@ -121,7 +122,7 @@ def add(data_dir: Path, name: str, strategy: str, params: dict | None = None) ->
 
 
 def ensure_defaults(data_dir: Path) -> None:
-    """Track each strategy at its defaults, both models included, the first time."""
+    """Track each strategy at its defaults, ml-stocks under each model, the first time."""
     with connect(data_dir) as con:
         if con.execute("SELECT count(*) FROM tracks").fetchone()[0]:
             return

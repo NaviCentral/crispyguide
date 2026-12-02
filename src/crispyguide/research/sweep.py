@@ -62,7 +62,7 @@ DEFAULT_GRIDS = {
         "rebalance": ["monthly", "weekly"],
     },
     "ml-stocks": {
-        "model": ["xgb", "ridge"],
+        "model": ["xgb_avg", "xgb", "ridge"],
         "top_n": ["10", "20", "30", "50", "100"],
         "keep_rank": ["1x", "2x"],
     },

@@ -680,9 +680,9 @@ Every backtest also reports **trades per rebalance**: the orders to place each
 time, counting entries, exits and resizes of over a quarter of a position. With
 every trade placed by hand, that matters as much as turnover.
 
-The Portfolio tab shows where the XGBoost model ranks each holding and
-watchlist stock, warns about any in its worst fifth, and lists their
-[red flags](#red-flags).
+The Portfolio tab shows where the averaged tree model (ml-stocks' default) ranks
+each holding and watchlist stock, warns about any in its worst fifth, and lists
+their [red flags](#red-flags).
 
 `cg sweep run STRATEGY --preset construction` sweeps these settings; the
 Backtest tab's Robustness section offers the same under **Vary**.
@@ -719,7 +719,9 @@ On full history, to September 2026:
 | etf-rotation, five funds, six months | 5.5% | 3.4 | 3.8% | 2.5 | 42% | market 0.36, momentum 0.22, size 0.14 |
 | etf-rotation | 5.0% | 2.4 | 3.1% | 1.6 | 42% | market 0.41, momentum 0.32, size 0.15 |
 | blend | 3.9% | 2.4 | 2.0% | 1.5 | 74% | market 0.57, size 0.40, momentum 0.23 |
-| ml-stocks (xgb) | 4.6% | 1.5 | 3.5% | 1.2 | 70% | market 1.09, size 0.52 |
+| ml-stocks (five models averaged) | 4.5% | 1.5 | 3.3% | 1.2 | 70% | market 1.09, size 0.53 |
+| ml-stocks (five averaged), 100 stocks | 3.4% | 1.5 | 1.8% | 0.9 | 83% | market 1.04, size 0.56, profitability 0.21 |
+| ml-stocks (one model, xgb) | 4.6% | 1.5 | 3.5% | 1.2 | 70% | market 1.09, size 0.52 |
 | ml-stocks (xgb), 100 stocks | 3.1% | 1.3 | 1.5% | 0.7 | 83% | market 1.05, size 0.55, profitability 0.22 |
 | ml-stocks (ridge) | 0.6% | 0.3 | -2.3% | -1.2 | 79% | market 0.90, size 0.64, profitability 0.29 |
 | stock-factors | 0.3% | 0.1 | -4.0% | -1.7 | 76% | market 1.10, size 0.93, profitability 0.31 |
@@ -775,11 +777,13 @@ strategies do: Screener, Backtest, trade lists and Ask.
   volatility, beta, largest daily move, size, dollar volume, turnover, five value
   ratios, four quality ratios, and revenue and asset growth. The models see each
   factor as its percentile among that month's stocks.
-- **Models:** gradient-boosted trees (XGBoost, `model=xgb`, the default), a
-  ridge regression (`model=ridge`), the baseline the trees have to beat, and the
-  same trees taught to rank returns over the next three months, not one
+- **Models:** gradient-boosted trees (XGBoost), five of them averaged
+  (`model=xgb_avg`, the default) or the first of the five alone (`model=xgb`);
+  a ridge regression (`model=ridge`), the baseline the trees have to beat; and
+  trees taught to rank returns over the next three months, not one
   (`model=xgb_3m`). Their settings are fixed and conservative; with a few years
-  of months, tuning would mostly fit noise.
+  of months, tuning would mostly fit noise. [Why five](#why-five-models) is
+  below.
 - **Walk-forward:** each month is predicted by a model trained from scratch on
   the months whose returns were complete by that day, after at least 24 of them.
   The month just before is always left out, since its return finishes the day
@@ -792,8 +796,8 @@ strategies do: Screener, Backtest, trade lists and Ask.
   rebalances.
 
 **Candidate signals.** A new group of inputs starts on trial
-(`features.CANDIDATES`). Every training run builds it, trains the main model
-once more with it added, and reports the month-by-month difference in ranking
+(`features.CANDIDATES`). Every training run builds it, trains the single tree
+model once more with it added, and reports the month-by-month difference in ranking
 skill (`What the ... signals would add`), but the models that rank stocks don't
 use it until it has shown it helps. The three-month model gets the same test
 against three-month returns, a fairer one for signals that play out slowly. Six
@@ -842,28 +846,73 @@ python scripts/deploy.py haruhi friday    # the same code on both
 python scripts/ml.py train                # friday mirrors, trains; models go to haruhi
 ```
 
-`cg ml train` trains wherever it's run (it takes about a minute, and the GPU is
-no faster than a CPU at this size), and `cg ml status` shows how each model
-ranked out of sample next to the stock-factors score: the mean IC (rank
+`cg ml train` trains wherever it's run. On full history the retrain takes
+nearly an hour and a half on friday's GPU: one walk-forward is some 310
+trainings and four to five minutes, and there are nineteen of them (the five
+averaged models, the single model and the three-month model, and twelve
+with-and-without tests of the candidate signals). `cg ml status` shows how each
+model ranked out of sample next to the stock-factors score: the mean IC (rank
 correlation with next month's return), how often it was positive, and the best
-fifth's return less the worst fifth's. Models live in `data/ml/`.
+fifth's return less the worst fifth's. It also says how far the retraining
+moved each model's picks from the training before: how many of its top 20 and
+top 100 are the same names at a typical month end, or "unchanged" when the data
+was the same. Models live in `data/ml/`.
 
 On full history the walk-forward gives about 310 out-of-sample months, from
-2001. As trained on 2026-12-02: XGBoost's scores had a mean IC of 0.042
-(t-statistic 6.2), ridge 0.035 and the untrained stock-factors score 0.030, and
-the skill showed in every sub-period, weakest in 2008-2019. Most of it is in
-spotting stocks to avoid: the worst-scored fifth returned about 0% a year, the
-other four fifths 7-13%. A 20-stock portfolio captures little of that, and its
-backtest is not steady. Trained a day apart, on data the vendor had revised
-slightly in between, the same code gave 9.9% a year and then 13.4% (SPY 8.6%),
-with 14 or 15 of the 20 names in common at a typical rebalance; the drawdown
-was over 70% both times. The picks at the very top of a tree model's ranking
-turn on small differences. Ridge's barely moved (19.9 of 20 names, 8.6% and
-8.5%), and 100 stocks from the trees were steady too (12.6% and 12.5%). Two
-retrains on identical data give identical predictions, so it is the data, not
-the training, that moves. Read the 20-stock figure as "somewhere around 10 to
-13%", and prefer the 100-stock or blended versions for anything that has to be
-believed. `cg ml status` has the current figures.
+2001. As trained on 2026-12-02: the trees' scores had a mean IC of 0.042
+(t-statistic 6.2), one model or five averaged, ridge 0.035 and the untrained
+stock-factors score 0.030, and the skill showed in every sub-period, weakest in
+2008-2019. Most of it is in spotting stocks to avoid: the worst-scored fifth
+returned about 0% a year, the other four fifths 7-13%. A 20-stock portfolio
+captures little of that. `cg ml status` has the current figures.
+
+### Why five models
+
+One tree model's 20-stock backtest is not steady. Trained a day apart, on data
+the vendor had revised slightly in between, the same code gave 9.9% a year and
+then 13.4% (SPY 8.6%), with 14 or 15 of the 20 names in common at a typical
+rebalance; the drawdown was over 70% both times. Ridge's picks barely moved
+(19.9 of 20 names, 8.6% and 8.5%), and 100 stocks from the trees were steady
+too (12.6% and 12.5%). The picks at the very top of a tree model's ranking turn
+on small differences.
+
+They turn as easily on nothing at all. Each tree model draws at random which
+stock-months and inputs each of its trees sees. Ten models that differ only in
+those draws ranked equally well (mean IC 0.041 to 0.042), and as 20 stocks
+returned anywhere from 12.7% to 15.4% a year before costs. Much of the gap
+between two backtests of one model is the luck of the draw.
+
+Averaging several models' predictions takes out part of that luck. On the full
+walk-forward, the names in common at a typical month end (20 stocks kept to
+rank 40, 100 kept to rank 200):
+
+| | One model | Average of 2 | Of 3 | Of 5 |
+|---|---|---|---|---|
+| Top 20, two trainings with different draws | 14.2 | 15.6 | 16.5 | 17.1 |
+| Top 100, the same | 80.7 | 85.8 | 88.3 | 90.5 |
+| Top 20, before and after a small revision to the data | 15.3 | 16.3 | 16.7 | 17.0 |
+| Top 100, the same | 84.7 | 87.8 | 89.2 | 90.9 |
+
+The revision is made up: a little noise added to every input, sized so that
+ridge's picks moved as far as they really had between the two days. It moved
+one tree model's picks about as far as the real one did.
+
+So a revision that costs one model nearly 5 of its 20 names costs the average
+of five 3, and each further model buys less while adding over four minutes to
+the retrain. Averaging does not rank better: the mean IC is 0.042 either way (t
+of the difference 0.9). After costs the 20-stock portfolio returned 13.5% a
+year against the single model's 13.4%, and 100 stocks 12.9% against 12.5%, with
+slightly fewer trades (about 220 a year against 230) and a drawdown nearly as
+deep (66% against 71%). Nor does it settle the return: two different averages
+of five gave 14.8% and 13.9% before costs. What it buys is a list that next
+month's retraining is less likely to reshuffle.
+
+Averaging the trees with ridge would steady the picks further (18.3 of 20 kept
+through the revision) but gives up what the trees add: 10.2% a year before
+costs against 14.8%. That was tried and dropped.
+
+Read any 20-stock figure here as good to a couple of points a year at best, and
+prefer the 100-stock or blended versions for anything that has to be believed.
 
 ## Track record
 
@@ -872,9 +921,10 @@ The **Track record** tab can't: at each month end, once the next trading day's
 close is in, the scheduler records what every tracked strategy would buy, and
 the record is never recomputed. Later code, models or data can't change it.
 
-- Tracked from the start: `stock-factors`, `etf-rotation`, and `ml-stocks` with
-  each model. Track another strategy or parameter set from the tab (it takes the
-  sidebar's current choice) or with `cg track add NAME STRATEGY --set ...`.
+- Tracked from the start: `stock-factors`, `etf-rotation`, and `ml-stocks` under
+  the averaged trees, one tree model and ridge. Track another strategy or
+  parameter set from the tab (it takes the sidebar's current choice) or with
+  `cg track add NAME STRATEGY --set ...`.
 - Returns replay the recorded weights through the backtester's own simulation:
   bought at the close after the month end, drifting with prices, after costs.
   A test checks that two recorded months replay exactly as the backtester runs

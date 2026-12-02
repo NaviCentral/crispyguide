@@ -47,7 +47,8 @@ def test_a_month_is_recorded_once_while_its_trade_is_fresh(tmp_path):
     track.ensure_defaults(tmp_path)
     assert statuses(track.record_due(data, tmp_path)) == {
         "stock-factors": "recorded", "etf-rotation": "recorded",
-        "ml-stocks xgb": "failed", "ml-stocks ridge": "failed"}  # no model trained here
+        "ml-stocks xgb_avg": "failed", "ml-stocks xgb": "failed",
+        "ml-stocks ridge": "failed"}  # no model trained here
     assert set(statuses(track.record_due(data, tmp_path)).values()) >= {"already"}
 
     t = track.track(tmp_path, "stock-factors")
