@@ -1,0 +1,600 @@
+"""What companies say in their annual reports, over the years.
+
+The reports and their passage vectors live on the NAS, one small file each: fine
+for measuring a company's report against its last, far too slow for asking a
+question of all of them. `build` reads them once and keeps two things on the
+server's own disk, under <data dir>/filings/:
+
+    text/shard-NN.parquet   each report's risk-factor and discussion sections, in lower
+                            case with single spaces: what a phrase is looked for in
+    new/shard-NN.parquet    each risk passage with no close match in the same company's
+    new/shard-NN.npy        report of the year before, and its vector: what is *newly said*
+    reports.json            what was built, and from which state of the corpus
+
+From those:
+
+- `Phrase` finds every report using a phrase, and from that the share of companies
+  using it each filing year, by sector, who used it first, and who added or dropped
+  it in their latest report.
+- `themes` groups the newly added risk passages by meaning (k-means on their
+  vectors), names each group by the words that set it apart, and counts the
+  companies adding to it each year: a risk that is spreading shows as a group whose
+  share of companies has jumped.
+- `alike` finds newly added passages close in meaning to a given set, whatever
+  their wording.
+
+A company counts once a year however many reports or passages it has. Years are
+the calendar years reports were filed in; most are filed by March, so the current
+year is nearly whole from spring.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from . import changes as measures
+from . import corpus, text
+from .embed import CLOSE, MAX_PASSAGES
+
+log = logging.getLogger(__name__)
+
+SHARDS = 32  # files the corpus is spread over, so that searching uses every core
+BUILD = 1  # raise when what is kept changes
+THEMES = 300  # groups the newly added passages are sorted into
+ITERATIONS = 30
+SAMPLE = 400  # passages nearest a theme's centre that its name is drawn from
+TERMS = 6  # words and pairs of words in a theme's name
+MIN_COMPANIES = 25  # companies adding to a theme in the latest year for it to be ranked
+USUAL_YEARS = 5  # years before the latest that "usual" is the average of
+EXAMPLES = 3
+SECTIONS = {"risk": "risk factors", "mdna": "management's discussion", "either": "either"}
+MAX_PHRASE = 80
+_WORD = re.compile(r"[a-z][a-z'&-]*[a-z]|[a-z]")
+STOP = frozenset("""a about above after again against all also am an and any are as at be because
+been before being below between both but by can could did do does doing down during each few
+for from further had has have having he her here hers him his how i if in into is it its
+may me might more most must my no nor not of off on once only or other our ours out over own
+same she should so some such than that the their theirs them then there these they this
+those through to too under until up upon us very was we were what when where which while who
+whom why will with would you your yours including include includes included within without
+due result results could may any certain significant significantly material materially adverse
+adversely affect affected effect effects business operations financial condition company
+companies ability able future current currently addition additional related relating regarding
+subject various number including among whether however therefore thus although further""".split())
+
+
+def folder(data_dir: Path) -> Path:
+    return data_dir / "filings"
+
+
+def companies(data) -> pd.DataFrame:
+    """Each ticker's name and sector, from the lake: what a report's company is shown as."""
+    rows = data.query("SELECT ticker, any_value(name) AS name, any_value(sector) AS sector "
+                      "FROM tickers GROUP BY ticker")
+    return rows.set_index("ticker")
+
+
+def tidy(passage: str) -> str:
+    """Lower case, single spaces: how text is kept for searching."""
+    return " ".join(passage.lower().split())
+
+
+# ---------------------------------------------------------------- building
+
+
+def _shard(job) -> dict:
+    """One shard of companies: their sections to text/, their newly said passages to new/."""
+    root, out, shard, companies = Path(job[0]), Path(job[1]), job[2], job[3]
+    sections, fresh, vectors = [], [], []
+    for reports in companies:
+        before, before_period = None, None
+        for r in reports:  # oldest first
+            try:
+                parts = corpus.parts(root, r["cik"], r["accession"])
+            except Exception:  # an unreadable report says nothing, and nor can the next
+                before = None
+                continue
+            row = {"cik": int(r["cik"]), "accession": r["accession"], "ticker": r["ticker"],
+                   "filed": r["filed"], "risk": tidy(parts["risk"]), "mdna": tidy(parts["mdna"]),
+                   "compared": False}
+            passages = text.passages(parts["risk"])[:MAX_PASSAGES]
+            now = None
+            cached = root / "vectors" / f"{int(r['cik']):010d}" / f"{r['accession']}.npz"
+            if passages and cached.exists():
+                try:
+                    with np.load(cached) as saved:
+                        held = saved["vectors"].astype(np.float32)
+                    if len(held) == len(passages):
+                        now = held
+                except Exception:
+                    now = None
+            period = pd.Timestamp(r["period"] or r["filed"])
+            usable = (now is not None and before is not None and measures.MIN_GAP_DAYS
+                      <= (period - before_period).days <= measures.MAX_GAP_DAYS)
+            if usable:
+                row["compared"] = True
+                closest = (now @ before.T).max(axis=1)
+                for k in np.flatnonzero(closest < CLOSE):
+                    fresh.append({"cik": row["cik"], "accession": row["accession"],
+                                  "ticker": row["ticker"], "filed": row["filed"],
+                                  "passage": int(k), "words": len(passages[k].split()),
+                                  "closest": float(closest[k]), "text": passages[k]})
+                    vectors.append(now[k])
+            sections.append(row)
+            before, before_period = now, period
+    for name in ("text", "new"):
+        (out / name).mkdir(parents=True, exist_ok=True)
+    # A part with nothing in it is left out (and an old one removed): an empty file has
+    # no column types, and the search reads every part as one table.
+    name = f"shard-{shard:02d}"
+    if sections:
+        columns = ["cik", "accession", "ticker", "filed", "risk", "mdna", "compared"]
+        table = pd.DataFrame(sections, columns=columns)
+        table["filed"] = pd.to_datetime(table["filed"]).dt.date
+        _write(table, out / "text" / f"{name}.parquet")
+    else:
+        (out / "text" / f"{name}.parquet").unlink(missing_ok=True)
+    if fresh:
+        columns = ["cik", "accession", "ticker", "filed", "passage", "words", "closest", "text"]
+        table = pd.DataFrame(fresh, columns=columns)
+        table["filed"] = pd.to_datetime(table["filed"]).dt.date
+        _write(table, out / "new" / f"{name}.parquet")
+        tmp = out / "new" / f"{name}.{os.getpid()}.tmp.npy"
+        np.save(tmp, np.vstack(vectors).astype(np.float16))
+        os.replace(tmp, out / "new" / f"{name}.npy")
+    else:
+        for kind in ("parquet", "npy"):
+            (out / "new" / f"{name}.{kind}").unlink(missing_ok=True)
+    return {"reports": len(sections), "compared": int(sum(r["compared"] for r in sections)),
+            "new": len(fresh)}
+
+
+def _write(table: pd.DataFrame, path: Path) -> None:
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    table.to_parquet(tmp, index=False, compression="zstd")
+    os.replace(tmp, path)
+
+
+def corpus_stamp(root: Path) -> dict:
+    """What the corpus on the NAS holds: a build from the same stamp needn't be redone."""
+    held = corpus.index(root)
+    vectors = root / "semantic.parquet"
+    return {"reports": int(len(held)), "latest": str(pd.to_datetime(held["filed"]).max().date())
+            if len(held) else None,
+            "embedded": int(vectors.stat().st_mtime) if vectors.exists() else None,
+            "build": BUILD}
+
+
+def meta(data_dir: Path) -> dict | None:
+    file = folder(data_dir) / "reports.json"
+    try:
+        return json.loads(file.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def build(root: Path, data_dir: Path, workers: int | None = None, progress=None,
+          force: bool = False) -> dict:
+    """Read every report's sections and vectors from the corpus and keep what the
+    questions need on local disk. Skipped when the corpus hasn't changed since."""
+    stamp = corpus_stamp(root)
+    held = meta(data_dir)
+    if not force and held and held.get("stamp") == stamp:
+        return {**held, "rebuilt": False}
+    reports = corpus.index(root).sort_values(["cik", "period", "filed"])
+    shards: dict[int, list] = {k: [] for k in range(SHARDS)}
+    for cik, group in reports.groupby("cik"):
+        rows = [{"cik": int(r.cik), "accession": r.accession, "ticker": r.ticker,
+                 "filed": str(pd.Timestamp(r.filed).date()),
+                 "period": None if pd.isna(r.period) else str(pd.Timestamp(r.period).date())}
+                for r in group.itertuples()]
+        shards[int(cik) % SHARDS].append(rows)
+    out = folder(data_dir)
+    jobs = [(str(root), str(out), shard, companies) for shard, companies in shards.items()]
+    totals, done = Counter(), 0
+    workers = workers or min(8, os.cpu_count() or 1)
+    if workers == 1:
+        results = map(_shard, jobs)
+    else:
+        pool = ProcessPoolExecutor(max_workers=workers)
+        results = pool.map(_shard, jobs)
+    for result in results:
+        totals.update(result)
+        done += 1
+        if progress:
+            progress(done, SHARDS)
+    if workers != 1:
+        pool.shutdown()
+    built = {"stamp": stamp, "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             **{k: int(v) for k, v in totals.items()}}
+    (out / "reports.json").write_text(json.dumps(built, indent=1))
+    return {**built, "rebuilt": True}
+
+
+def _need(data_dir: Path) -> dict:
+    held = meta(data_dir)
+    if held is None:
+        raise ValueError("the reports haven't been indexed yet: run `cg filings index` on "
+                         "the server, with the NAS mounted")
+    return held
+
+
+def _glob(data_dir: Path, kind: str) -> str:
+    return (folder(data_dir) / kind / "shard-*.parquet").as_posix()
+
+
+# ---------------------------------------------------------------- a phrase
+
+
+def pattern(phrase: str) -> str:
+    """The phrase as a search pattern: whole words, in order; a trailing * on a word
+    stands for any ending (tariff* finds tariffs)."""
+    words = tidy(phrase).split()
+    if not words:
+        raise ValueError("give a word or a phrase to look for")
+    if len(" ".join(words)) > MAX_PHRASE:
+        raise ValueError(f"a phrase can be at most {MAX_PHRASE} characters")
+    parts = []
+    for word in words:
+        stem = word.rstrip("*")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9&'./-]*", stem):
+            raise ValueError(f"a phrase is letters and digits, with * for any ending: "
+                             f"{word!r} isn't")
+        parts.append(re.escape(stem) + ("[a-z0-9]*" if word.endswith("*") else ""))
+    return r"(^|[^a-z0-9])" + " ".join(parts) + r"($|[^a-z0-9])"
+
+
+@dataclass
+class Phrase:
+    phrase: str
+    section: str
+    reports: pd.DataFrame  # every report: cik, ticker, filed, year, has (the section), hit
+
+    @property
+    def companies(self) -> int:
+        return int(self.reports.loc[self.reports["hit"], "cik"].nunique())
+
+    def by_year(self) -> pd.DataFrame:
+        """Each filing year: companies whose report has the section, how many of them
+        use the phrase, and the share."""
+        r = self.reports[self.reports["has"]]
+        filing = r.groupby("year")["cik"].nunique().rename("companies")
+        using = r[r["hit"]].groupby("year")["cik"].nunique().rename("using")
+        out = pd.concat([filing, using], axis=1).fillna({"using": 0}).astype(int)
+        out["share"] = out["using"] / out["companies"]
+        return out.reset_index()
+
+    def by_sector(self, sectors: pd.Series, years: int = 3) -> pd.DataFrame:
+        """The share of each sector's companies using it in the latest filing year and
+        `years` years earlier. `sectors` maps a ticker to its sector."""
+        r = self.reports[self.reports["has"]].assign(
+            sector=lambda f: f["ticker"].map(sectors).fillna("Unknown"))
+        latest = int(r["year"].max())
+        rows = []
+        for year, label in ((latest, "share"), (latest - years, "share_before")):
+            part = r[r["year"] == year]
+            total = part.groupby("sector")["cik"].nunique()
+            using = part[part["hit"]].groupby("sector")["cik"].nunique()
+            rows.append((using.reindex(total.index).fillna(0) / total).rename(label))
+            if label == "share":
+                rows.append(total.rename("companies"))
+        out = pd.concat(rows, axis=1).reset_index().sort_values("share", ascending=False)
+        out.attrs.update({"year": latest, "before": latest - years})
+        return out[["sector", "companies", "share", "share_before"]]
+
+    def first(self, count: int = 15) -> pd.DataFrame:
+        """The earliest reports using it."""
+        hits = self.reports[self.reports["hit"]].sort_values(["filed", "ticker"])
+        return hits.drop_duplicates("cik").head(count)[["ticker", "cik", "filed"]]
+
+    def changed(self) -> tuple[pd.DataFrame, pd.DataFrame]:
+        """Companies whose latest report (filed within the past year) uses the phrase
+        when their previous one didn't, and the other way round."""
+        r = self.reports[self.reports["has"]].sort_values(["cik", "filed"])
+        before = r.groupby("cik")["hit"].shift(1)
+        latest = r.groupby("cik")["filed"].transform("max") == r["filed"]
+        recent = r["filed"] >= r["filed"].max() - pd.DateOffset(years=1)
+        last = r[latest & recent & before.notna()].assign(before=before)
+        added = last[last["hit"] & ~last["before"].astype(bool)]
+        dropped = last[~last["hit"] & last["before"].astype(bool)]
+        columns = ["ticker", "cik", "filed"]
+        return (added.sort_values("filed", ascending=False)[columns],
+                dropped.sort_values("filed", ascending=False)[columns])
+
+
+def phrase(data_dir: Path, wanted: str, section: str = "either") -> Phrase:
+    """Find every report whose risk factors, discussion, or either, uses the phrase."""
+    if section not in SECTIONS:
+        raise ValueError(f"section is one of {', '.join(SECTIONS)}")
+    _need(data_dir)
+    regex = pattern(wanted)
+    columns = ["risk", "mdna"] if section == "either" else [section]
+    has = " OR ".join(f"{c} <> ''" for c in columns)
+    hit = " OR ".join(f"regexp_matches({c}, $pattern)" for c in columns)
+    con = duckdb.connect()
+    try:
+        reports = con.execute(
+            f"SELECT cik, ticker, filed, ({has}) AS has, ({hit}) AS hit "
+            f"FROM read_parquet('{_glob(data_dir, 'text')}')", {"pattern": regex}).df()
+    finally:
+        con.close()
+    reports["filed"] = pd.to_datetime(reports["filed"])
+    reports["year"] = reports["filed"].dt.year
+    return Phrase(tidy(wanted), section, reports)
+
+
+def describe_phrase(found: Phrase) -> list[str]:
+    """A phrase's history in sentences."""
+    years = found.by_year()
+    where = {"either": "risk factors or discussion"}.get(found.section, SECTIONS[found.section])
+    if not found.companies:
+        return [f"No report's {where} uses \"{found.phrase}\"."]
+    first = years[years["using"] > 0].iloc[0]
+    latest, peak = years.iloc[-1], years.loc[years["share"].idxmax()]
+    lines = [f"\"{found.phrase}\" in annual reports' {where}: {found.companies:,} companies "
+             f"have used it since {int(first['year'])}. Of the {int(latest['companies']):,} "
+             f"filing in {int(latest['year'])}, {latest['share']:.1%} use it"
+             + (f"; the most was {peak['share']:.1%} in {int(peak['year'])}."
+                if int(peak["year"]) != int(latest["year"]) else ", the most of any year.")]
+    if len(years) > 3:
+        earlier = years.iloc[-4]
+        lines.append(f"Three years earlier it was {earlier['share']:.1%}; a year earlier, "
+                     f"{years.iloc[-2]['share']:.1%}.")
+    added, dropped = found.changed()
+    lines.append(f"In their latest report, {len(added):,} companies used it for the first "
+                 f"time against their previous one, and {len(dropped):,} stopped.")
+    return lines
+
+
+# ---------------------------------------------------------------- what is newly said
+
+
+def new_passages(data_dir: Path, columns=("cik", "ticker", "filed", "text")) -> pd.DataFrame:
+    """The newly said risk passages, in the order their vectors are kept in."""
+    _need(data_dir)
+    frames = [pd.read_parquet(file, columns=list(columns))
+              for file in sorted((folder(data_dir) / "new").glob("shard-*.parquet"))]
+    out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=list(columns))
+    if "filed" in out:
+        out["filed"] = pd.to_datetime(out["filed"])
+    return out
+
+
+def new_vectors(data_dir: Path) -> np.ndarray:
+    """Their vectors, unit length, in the same order."""
+    files = sorted((folder(data_dir) / "new").glob("shard-*.npy"))
+    held = [np.load(file).astype(np.float32) for file in files]
+    if not held:
+        return np.zeros((0, 1), dtype=np.float32)
+    x = np.vstack(held)
+    return x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-9)
+
+
+def compared_by_year(data_dir: Path) -> pd.Series:
+    """Companies with a report that could be set against the year before, by filing year:
+    what a theme's count of companies is a share of."""
+    con = duckdb.connect()
+    try:
+        rows = con.execute(
+            "SELECT year(CAST(filed AS DATE)) AS year, count(DISTINCT cik) AS companies "
+            f"FROM read_parquet('{_glob(data_dir, 'text')}') WHERE compared "
+            "GROUP BY 1 ORDER BY 1").df()
+    finally:
+        con.close()
+    return rows.set_index("year")["companies"]
+
+
+def kmeans(x: np.ndarray, k: int, iterations: int = ITERATIONS, seed: int = 0,
+           chunk: int = 100_000) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sort unit vectors into k groups by direction. Returns each vector's group, its
+    closeness to the group's centre, and the centres."""
+    from scipy import sparse
+
+    n = len(x)
+    k = max(1, min(k, n))
+    rng = np.random.default_rng(seed)
+    centres = x[rng.choice(n, k, replace=False)].copy()
+    labels = np.zeros(n, dtype=np.int32)
+    close = np.zeros(n, dtype=np.float32)
+    for _ in range(iterations):
+        for start in range(0, n, chunk):
+            scores = x[start : start + chunk] @ centres.T
+            labels[start : start + chunk] = scores.argmax(axis=1)
+            close[start : start + chunk] = scores.max(axis=1)
+        member = sparse.csr_matrix((np.ones(n, dtype=np.float32), (labels, np.arange(n))),
+                                   shape=(k, n))
+        sums = np.asarray(member @ x)
+        sizes = np.asarray(member.sum(axis=1)).ravel()
+        empty = sizes == 0
+        if empty.any():  # restart an empty group on the passages worst served
+            sums[empty] = x[np.argsort(close)[: int(empty.sum())]]
+        centres = sums / np.maximum(np.linalg.norm(sums, axis=1, keepdims=True), 1e-9)
+    return labels, close, centres
+
+
+def _terms(passages: list[str]) -> Counter:
+    """How many of the passages use each word, and each pair of adjacent words."""
+    counts = Counter()
+    for passage in passages:
+        words = [w for w in _WORD.findall(passage.lower())]
+        kept = {w for w in words if w not in STOP and len(w) > 2}
+        pairs = {f"{a} {b}" for a, b in zip(words, words[1:])
+                 if a not in STOP and b not in STOP and len(a) > 2 and len(b) > 2}
+        counts.update(kept | pairs)
+    return counts
+
+
+def name_themes(samples: dict[int, list[str]], count: int = TERMS) -> dict[int, list[str]]:
+    """Each theme's name: the words and pairs its passages use far more than the
+    other themes' do. `samples` holds each theme's most typical passages."""
+    used = {theme: _terms(passages) for theme, passages in samples.items()}
+    spread = Counter()
+    for terms in used.values():
+        spread.update(terms.keys())
+    names = {}
+    for theme, terms in used.items():
+        size = max(len(samples[theme]), 1)
+        scored = []
+        for term, n in terms.items():
+            if n < max(2, size // 20):  # in too few of its passages to be about it
+                continue
+            rarity = np.log(len(used) / spread[term])
+            scored.append((n / size * rarity * (1.3 if " " in term else 1.0), term))
+        chosen: list[str] = []
+        for _, term in sorted(scored, reverse=True):
+            parts = set(term.split())
+            if any(parts <= set(c.split()) or set(c.split()) <= parts for c in chosen):
+                continue  # "supply chain" already says "supply"
+            chosen.append(term)
+            if len(chosen) == count:
+                break
+        names[theme] = chosen
+    return names
+
+
+def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
+    """Group the newly said passages by meaning and count the companies adding to each
+    group every year. Written under <data dir>/filings/themes/."""
+    passages = new_passages(data_dir)
+    x = new_vectors(data_dir)
+    if len(passages) != len(x):
+        raise ValueError("the passages and their vectors don't line up: run `cg filings "
+                         "index --force`")
+    if len(x) < 2:
+        raise ValueError("there are no newly said passages to group yet")
+    labels, close, centres = kmeans(x, k, seed=seed)
+    passages = passages.assign(theme=labels, close=close, year=passages["filed"].dt.year)
+    total = compared_by_year(data_dir)
+    years = (passages.groupby(["theme", "year"])["cik"].nunique().rename("companies")
+             .reset_index())
+    years["share"] = years["companies"] / years["year"].map(total)
+    latest = int(passages["year"].max())
+    samples, examples = {}, {}
+    for theme, part in passages.groupby("theme"):
+        nearest = part.sort_values("close", ascending=False)
+        samples[theme] = nearest["text"].head(SAMPLE).tolist()
+        shown = nearest[nearest["year"] == latest].drop_duplicates("cik").head(EXAMPLES)
+        if shown.empty:
+            shown = nearest.drop_duplicates("cik").head(EXAMPLES)
+        examples[theme] = [{"ticker": r.ticker, "filed": str(r.filed.date()), "text": r.text}
+                           for r in shown.itertuples()]
+    names = name_themes(samples)
+    wide = years.pivot(index="theme", columns="year", values="share").fillna(0.0)
+    count = years.pivot(index="theme", columns="year", values="companies").fillna(0)
+    before = [y for y in wide.columns if latest - USUAL_YEARS <= y < latest]
+    rows = []
+    for theme in sorted(names):
+        now = float(wide.loc[theme].get(latest, 0.0))
+        usual = float(wide.loc[theme, before].mean()) if before else 0.0
+        rows.append({
+            "theme": int(theme), "name": ", ".join(names[theme]),
+            "passages": int((labels == theme).sum()),
+            "companies": int(count.loc[theme].get(latest, 0)), "share": now, "usual": usual,
+            "last_year": float(wide.loc[theme].get(latest - 1, 0.0)),
+            "peak_year": int(wide.loc[theme].idxmax()), "peak": float(wide.loc[theme].max()),
+            "examples": json.dumps(examples[theme])})
+    table = pd.DataFrame(rows)
+    members = (passages.sort_values("close", ascending=False)
+               .drop_duplicates(["theme", "cik", "year"])
+               [["theme", "cik", "ticker", "year", "filed", "close"]])
+    out = folder(data_dir) / "themes"
+    out.mkdir(parents=True, exist_ok=True)
+    _write(table, out / "themes.parquet")
+    _write(years, out / "years.parquet")
+    _write(members, out / "members.parquet")
+    np.save(out / "centres.npy", centres.astype(np.float32))
+    np.save(out / "labels.npy", labels.astype(np.int16))
+    built = {"themes": len(table), "passages": int(len(passages)), "latest": latest,
+             "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+             "stamp": _need(data_dir)["stamp"], "seed": seed}
+    (out / "themes.json").write_text(json.dumps(built, indent=1))
+    return built
+
+
+@dataclass
+class Themes:
+    table: pd.DataFrame  # one row per theme
+    years: pd.DataFrame  # theme, year, companies, share
+    members: pd.DataFrame  # theme, cik, ticker, year, filed, close: one a company and year
+    meta: dict
+
+
+def themes(data_dir: Path) -> Themes:
+    out = folder(data_dir) / "themes"
+    try:
+        held = json.loads((out / "themes.json").read_text())
+    except (OSError, ValueError):
+        raise ValueError("the reports' themes haven't been worked out yet: run `cg filings "
+                         "themes --build` on the server") from None
+    members = pd.read_parquet(out / "members.parquet")
+    members["filed"] = pd.to_datetime(members["filed"])
+    return Themes(pd.read_parquet(out / "themes.parquet"), pd.read_parquet(out / "years.parquet"),
+                  members, held)
+
+
+def spreading(held: Themes, fading: bool = False) -> pd.DataFrame:
+    """Themes ranked by how far the share of companies adding to them this year stands
+    above (or, with `fading`, below) the average of the five years before."""
+    t = held.table.copy()
+    t["lift"] = t["share"] / t["usual"].where(t["usual"] > 0)
+    t["change"] = t["share"] - t["usual"]
+    if fading:
+        return t[t["usual"] > 0].sort_values("change").reset_index(drop=True)
+    return t[t["companies"] >= MIN_COMPANIES].sort_values(
+        "change", ascending=False).reset_index(drop=True)
+
+
+def theme(held: Themes, number: int, sectors: pd.Series | None = None) -> dict:
+    """One theme: its row, its companies by year, who raised it early in the past five
+    years, and (given each ticker's sector) where it is concentrated this year."""
+    row = held.table[held.table["theme"] == number]
+    if row.empty:
+        raise ValueError(f"no theme numbered {number}; there are {len(held.table)}")
+    row = row.iloc[0].to_dict()
+    latest = held.meta["latest"]
+    members = held.members[held.members["theme"] == number]
+    recent = members[members["year"] >= latest - USUAL_YEARS + 1]
+    early = (recent.sort_values(["filed", "ticker"]).drop_duplicates("cik").head(15)
+             [["ticker", "cik", "filed"]])
+    out = {"row": row, "examples": json.loads(row["examples"]),
+           "years": held.years[held.years["theme"] == number][["year", "companies", "share"]],
+           "early": early, "sectors": None}
+    if sectors is not None:
+        now = members[members["year"] == latest].assign(
+            sector=lambda f: f["ticker"].map(sectors).fillna("Unknown"))
+        out["sectors"] = (now.groupby("sector")["cik"].nunique().rename("companies")
+                          .sort_values(ascending=False).reset_index())
+    return out
+
+
+def alike(data_dir: Path, seeds: np.ndarray, threshold: float = 0.6,
+          count: int = 20) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Newly said passages close in meaning to the centre of `seeds` (rows of the
+    passages' own order): by filing year, the companies adding one; and the closest
+    passages that are not among the seeds."""
+    x = new_vectors(data_dir)
+    if not len(seeds):
+        raise ValueError("nothing to compare with")
+    centre = x[seeds].mean(axis=0)
+    centre /= max(float(np.linalg.norm(centre)), 1e-9)
+    close = x @ centre
+    passages = new_passages(data_dir).assign(close=close)
+    near = passages[passages["close"] >= threshold].assign(year=lambda f: f["filed"].dt.year)
+    total = compared_by_year(data_dir)
+    years = near.groupby("year")["cik"].nunique().rename("companies").reset_index()
+    years["share"] = years["companies"] / years["year"].map(total)
+    others = near.drop(index=[s for s in seeds if s in near.index]).sort_values(
+        "close", ascending=False).drop_duplicates("cik").head(count)
+    return years, others[["ticker", "filed", "close", "text"]]

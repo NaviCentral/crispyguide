@@ -582,13 +582,102 @@ def cmd_sweep(settings, args) -> int:
     return 0
 
 
+def _filings_trends(settings, args) -> int:
+    """What the reports say over the years: read from the server's own index, so it
+    works with the NAS off."""
+    import textwrap
+
+    from .filings import trends
+    from .research.data import Dataset
+
+    data_dir = settings.data_dir
+    known = trends.companies(Dataset(settings.lake))
+
+    def named(rows, limit=30) -> str:
+        shown = [f"{r.ticker} ({r.filed:%Y-%m-%d})" for r in rows.head(limit).itertuples()]
+        more = len(rows) - len(shown)
+        return ", ".join(shown) + (f" and {more:,} more" if more > 0 else "")
+
+    if args.action == "phrase":
+        found = trends.phrase(data_dir, args.text, args.section)
+        for line in trends.describe_phrase(found):
+            print(textwrap.fill(line, 96))
+        if not found.companies:
+            return 0
+        print(f"\n{'year':<6}{'companies':>10}{'using it':>10}{'share':>8}")
+        for r in found.by_year().itertuples():
+            print(f"{r.year:<6}{r.companies:>10,}{r.using:>10,}{r.share:>8.1%}")
+        sectors = found.by_sector(known["sector"])
+        print(f"\nBy sector: the share using it in {sectors.attrs['year']}, and in "
+              f"{sectors.attrs['before']}")
+        for r in sectors.itertuples():
+            print(f"  {r.sector:<26}{r.share:>7.1%}{_cell(r.share_before, '.1%'):>8}"
+                  f"   of {r.companies:,}")
+        added, dropped = found.changed()
+        print("\nFirst to use it: " + named(found.first()))
+        print(f"\nNew in their latest report ({len(added):,}): " + named(added))
+        print(f"\nGone from their latest report ({len(dropped):,}): " + named(dropped))
+        return 0
+    if args.action == "themes" and args.build:
+        built = trends.build_themes(data_dir)
+        print(f"{built['themes']} themes from {built['passages']:,} newly said passages")
+    held = trends.themes(data_dir)
+    latest = held.meta["latest"]
+    if args.action == "theme":
+        one = trends.theme(held, args.number, known["sector"])
+        row = one["row"]
+        print(f"Theme {row['theme']}: {row['name']}")
+        print(f"{row['companies']:,} companies added to it in {latest}: {row['share']:.1%} of "
+              f"those whose report could be compared, against {row['usual']:.1%} on average "
+              f"over the {trends.USUAL_YEARS} years before. Its peak was {row['peak']:.1%} in "
+              f"{row['peak_year']}.")
+        print("\n" + "  ".join(f"{r.year}: {r.share:.1%}" for r in one["years"].itertuples()))
+        print(f"\nThe passages most typical of it in {latest}:")
+        for e in one["examples"]:
+            print(textwrap.fill(f"{e['ticker']} ({e['filed']}): {e['text'][:700]}", 96,
+                                initial_indent="  ", subsequent_indent="    "))
+        print(f"\nFirst to raise it in the past {trends.USUAL_YEARS} years: "
+              + named(one["early"]))
+        print("\nCompanies adding to it this year, by sector: " + ", ".join(
+            f"{r.sector} {r.companies}" for r in one["sectors"].itertuples()))
+        return 0
+    ranked = trends.spreading(held, fading=args.fading).head(args.top)
+    print(f"Risks newly written about, grouped by meaning: {held.meta['themes']} themes from "
+          f"{held.meta['passages']:,} passages that had no match in the company's report of "
+          f"the year before.\nshare: companies adding to the theme in {latest}, of those whose "
+          f"report could be compared. usual: the average of the {trends.USUAL_YEARS} years "
+          f"before. {'Fading' if args.fading else 'Spreading'} most:\n")
+    print(f"{'theme':>5}{'share':>8}{'usual':>8}{'last year':>11}{'companies':>11}{'peak':>7}"
+          "  what its passages are about")
+    for r in ranked.itertuples():
+        print(f"{r.theme:>5}{r.share:>8.1%}{r.usual:>8.1%}{r.last_year:>11.1%}"
+              f"{r.companies:>11,}{r.peak_year:>7}  {r.name}")
+    print("\n`cg filings theme N` shows one: its years, typical passages and who raised it "
+          "first.")
+    return 0
+
+
 @_research_command
 def cmd_filings(settings, args) -> int:
     from .filings import changes as measures
     from .filings import corpus, edgar, study
     from .research.data import Dataset
 
+    if args.action in ("phrase", "themes", "theme"):
+        return _filings_trends(settings, args)
     root = corpus.folder(settings)
+    if args.action == "index":
+        from .filings import trends
+
+        def progress(n, total):
+            print(f"  {n} of {total} parts", flush=True)
+
+        built = trends.build(root, settings.data_dir, args.workers, progress, args.force)
+        print(("indexed" if built["rebuilt"] else "already indexed (nothing new in the corpus)")
+              + f": {built['reports']:,} reports, {built['compared']:,} with a previous year "
+              f"to compare, {built['new']:,} newly said risk passages; in "
+              f"{trends.folder(settings.data_dir)}")
+        return 0
     if args.action == "status":
         held = corpus.index(root)
         print(f"filings folder: {root}")
@@ -1264,6 +1353,23 @@ def main(argv: list[str] | None = None) -> int:
                                          "risk factors, by meaning")
     a.add_argument("--model", default="sentence-transformers/all-MiniLM-L6-v2")
     a.add_argument("--device", help="cuda or cpu (default: the GPU if there is one)")
+    a = actions.add_parser("index", help="on the server, with the NAS: keep every report's "
+                                         "text and newly said passages on local disk, for "
+                                         "phrase and themes")
+    a.add_argument("--workers", type=int)
+    a.add_argument("--force", action="store_true", help="rebuild even if nothing is new")
+    a = actions.add_parser("phrase", help="how many companies' reports use a phrase, by year "
+                                          "and sector, and who took it up or dropped it")
+    a.add_argument("text", help='in quotes, such as "supply chain"; tariff* finds tariffs too')
+    a.add_argument("--section", choices=("either", "risk", "mdna"), default="either",
+                   help="risk factors, management's discussion, or either (default)")
+    a = actions.add_parser("themes", help="newly written risks grouped by meaning: which are "
+                                          "spreading")
+    a.add_argument("--build", action="store_true", help="group the passages afresh first")
+    a.add_argument("--fading", action="store_true", help="the ones falling away instead")
+    a.add_argument("--top", type=int, default=25, help="how many to list (default 25)")
+    a = actions.add_parser("theme", help="one theme: its years, typical passages, first movers")
+    a.add_argument("number", type=int)
     a = actions.add_parser("study", help="did the companies that changed most do worse?")
     a.add_argument("--measure", action="append", metavar="NAME",
                    help="which measure (repeatable; default: the main four)")
