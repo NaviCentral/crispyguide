@@ -14,7 +14,7 @@ under, and one from its annual report:
 
 Tested in December 2026 on the stocks the models rank, 2005 to 2026: each was
 followed by returns below the average stock's, and a stock with two or more
-lagged by about 5% a year, 4% against stocks the model scored alike (README,
+lagged by about 6% a year, 5% against stocks the model scored alike (README,
 Red flags). Three more 8-K items were tested with them and are kept as columns
 but are not warnings: nothing followed a material impairment (item 2.06) or a
 debt coming due early (item 2.04), and companies announcing exit or

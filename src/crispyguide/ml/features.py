@@ -122,8 +122,11 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # earnings left XGBoost's mean IC at 0.041, and issuance moved it to 0.043 (t 1.0).
 # Issuance is strong alone (IC -0.030, t -4.5), but the other inputs already carry it.
 # The red flags (auditor changes, restatements, listing notices, private share sales,
-# and three other 8-K items) are tested from December 2026, as is short interest,
-# which FINRA's free files only cover from 2018.
+# and three other 8-K items) lowered XGBoost's mean IC from 0.035 to 0.027 over 255
+# months (t -1.3): they work as warnings for a person (research/flags.py), not as
+# inputs. Short interest, which FINRA's free files cover only from 2018, moved it
+# from 0.047 to 0.042 over 106 months (t -0.9): the models already score heavily
+# shorted stocks low. Both tested in December 2026.
 CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags", "short")
 
 

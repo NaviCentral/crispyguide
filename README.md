@@ -555,6 +555,103 @@ mean IC at 0.032, against 0.034 without them (t of the difference -0.7). A signa
 that small could add about 0.002 at best, which is the size of this comparison's
 standard error, so the test can't confirm it and the signals stay on trial.
 
+## Red flags
+
+Most of the models' skill is in spotting stocks to avoid, so the system also
+watches for disclosures that have warned of trouble. Five count as warnings,
+each for a year:
+
+| Warning | From | What it means |
+|---|---|---|
+| Auditor changed | 8-K item 4.01 | The company's auditor resigned or was replaced |
+| Accounts restated | 8-K item 4.02 | Earlier accounts can no longer be relied on |
+| Listing notice | 8-K item 3.01 | Its exchange said a listing rule isn't met, or the listing moved |
+| Shares sold privately | 8-K item 3.02 | Shares, or securities that become shares, sold outside a registered offering |
+| Risk factors rewritten | Annual report | Among the fifth of reports with the most new risk passages ([Company filings](#company-filings)) |
+
+The 8-K items come from Sharadar's `events` table, already in the lake; an event
+counts from the day after its filing.
+
+```
+cg flags show AAPL TSLA      # what is in force now, and these stocks' warnings
+cg flags study --by-size     # did flagged stocks go on to lag?
+```
+
+Every stock screen has a `warnings` column (Screener tab, `cg screen`, Ask), and
+the Portfolio tab lists the holdings and watchlist stocks that carry any.
+
+What the study found among the stocks the models rank (about 1,780 a month,
+August 2005 to October 2026): next month's return, a year, less the average
+ranked stock's, and less that of stocks the XGBoost model scored alike (the same
+fifth of its ranking that month), which is what a flag says beyond the model.
+
+| Flag | Stocks a month | Excess | t | Against stocks scored alike | t |
+|---|---|---|---|---|---|
+| Auditor changed | 64 | -5.9% | -3.0 | -4.6% | -2.6 |
+| Accounts restated | 42 | -3.3% | -1.1 | -2.4% | -0.8 |
+| Listing notice | 52 | -3.4% | -1.5 | -2.8% | -1.3 |
+| Shares sold privately | 193 | -3.5% | -2.1 | -2.6% | -2.1 |
+| Risk factors rewritten | 249 | -1.9% | -2.5 | -1.7% | -2.3 |
+| Any warning | 492 | -1.8% | -2.2 | -1.3% | -2.2 |
+| Two or more warnings | 88 | -6.2% | -2.9 | -5.0% | -2.8 |
+| *Exit or restructuring costs (item 2.05)* | 121 | +3.2% | 2.5 | +2.9% | 2.5 |
+| *Material impairment (item 2.06)* | 52 | +0.7% | 0.5 | 0.0% | 0.0 |
+| *Debt came due early (item 2.04)* | 24 | +1.6% | 0.4 | +1.6% | 0.5 |
+
+- **One warning says little; two say something.** About 5% of ranked stocks
+  carry two or more, and they lagged by 6% a year, 5% against stocks the model
+  already scored the same.
+- **It is a smaller-company effect again.** Under $2bn, two or more warnings
+  were followed by -9.2% a year (t -3.9; -7.5% against stocks scored alike, t
+  -3.4). At $2bn and over nothing is distinguishable from zero.
+- **The three in italics are not warnings.** They were tested with the others and
+  pointed the other way or nowhere; companies that announce restructuring costs
+  went on to do better than average.
+- **Read it with the selection in mind.** Eight flags were tried. Three were
+  dropped after the results, and private share sales were added after a first
+  look, so the "two or more" figure is flattered. Only the change of auditor
+  clears the bar for the best of eight on its own.
+
+As inputs to the models the flags don't help: added to XGBoost over 255 months
+they lowered its mean IC from 0.035 to 0.027 (t -1.3). Flags that apply to a few
+percent of stocks give the trees little to learn from and more to overfit, so
+they stay warnings for a person to read, not model inputs. A warning is a reason
+to open the filing, not a sell signal.
+
+## Short interest (FINRA)
+
+Twice a month every broker reports the shares its customers and its own accounts
+are short in each security, as of the 15th and the month end. FINRA adds the
+reports up and publishes one figure per security seven business days later. The
+files are free, need no account, and go back to 29 December 2017: one per
+settlement date, 214 so far, in the lake table `short_interest`.
+
+```
+cg short --update        # fetch the settlement dates not yet held (cg update does this too)
+cg short AAPL GME        # what is held, and the latest figures for these symbols
+```
+
+- **Matching.** A file names each security by the symbol it traded under that
+  day and nothing else. Research matches symbols to tickers through Sharadar's
+  record of ticker changes (FB before June 2022 is META) and share classes (BRKB
+  is BRK.B): 99.9% of the stocks the models rank get a figure.
+- **Timing.** A figure counts from the eighth trading day after its settlement
+  date, the day after FINRA publishes it, and for 45 days.
+- **Signals.** Shares short over shares outstanding on the settlement date, days
+  to cover (shares short over average daily volume), and the change in the first
+  over three months.
+
+What it shows, over the 106 months there are (2018 to 2026): heavily shorted
+stocks do rank lower on the next month's return (mean IC -0.037, t -3.0), but the
+return gap is small and unreliable (the most shorted fifth trailed the average
+ranked stock by 0.7% a year, t -0.2): a few of them soar. And the models already
+know. The short ratio moves with turnover, volatility and size (rank
+correlations 0.68, 0.50 and -0.35), half of the most shorted tenth sit in the
+model's worst fifth, and against stocks the model scored alike they did no worse
+(+0.1% a year). Added to XGBoost the three signals lowered its mean IC from 0.047
+to 0.042 (t -0.9). Nine years is a short test, so the table keeps filling and the
+signals stay on trial.
+
 ## Portfolio construction
 
 A strategy's picks become a portfolio through settings every strategy carries.
@@ -584,7 +681,8 @@ time, counting entries, exits and resizes of over a quarter of a position. With
 every trade placed by hand, that matters as much as turnover.
 
 The Portfolio tab shows where the XGBoost model ranks each holding and
-watchlist stock, and warns about any in its worst fifth.
+watchlist stock, warns about any in its worst fifth, and lists their
+[red flags](#red-flags).
 
 `cg sweep run STRATEGY --preset construction` sweeps these settings; the
 Backtest tab's Robustness section offers the same under **Vary**.
@@ -603,6 +701,36 @@ edge manages 95% or more. Alongside is the alpha left after allowing for the
 strategy's beta, with a t-statistic (Newey-West). Leverage raises return but not
 alpha. These show under **How sure is this?** in the Backtest tab, in
 `cg backtest`, and in Ask's answers.
+
+**More than known tilts?** That alpha only allows for the market. Much of what
+beats the market is a lean towards things long known to pay: small companies,
+cheap ones, profitable ones, slow-growing ones, and the past year's winners.
+So each backtest also reports the alpha left after its leans towards those five
+factors and the market, the leans themselves, and how much of its daily movement
+they explain. The factor returns are Kenneth French's, a lake table
+(`factor_returns`, daily since 1963) that `cg update` refreshes and `cg factors`
+shows; his files run a month or two behind, and the comparison stops where they
+do. What only repackages these tilts can be had more cheaply from an index fund.
+
+On full history, to September 2026:
+
+| Strategy | Alpha after the market | t | After all six factors | t | Explained | Largest leans |
+|---|---|---|---|---|---|---|
+| etf-rotation, five funds, six months | 5.5% | 3.4 | 3.8% | 2.5 | 42% | market 0.36, momentum 0.22, size 0.14 |
+| etf-rotation | 5.0% | 2.4 | 3.1% | 1.6 | 42% | market 0.41, momentum 0.32, size 0.15 |
+| blend | 3.9% | 2.4 | 2.0% | 1.5 | 74% | market 0.57, size 0.40, momentum 0.23 |
+| ml-stocks (xgb) | 4.6% | 1.5 | 3.5% | 1.2 | 70% | market 1.09, size 0.52 |
+| ml-stocks (xgb), 100 stocks | 3.1% | 1.3 | 1.5% | 0.7 | 83% | market 1.05, size 0.55, profitability 0.22 |
+| ml-stocks (ridge) | 0.6% | 0.3 | -2.3% | -1.2 | 79% | market 0.90, size 0.64, profitability 0.29 |
+| stock-factors | 0.3% | 0.1 | -4.0% | -1.7 | 76% | market 1.10, size 0.93, profitability 0.31 |
+
+The rotation keeps most of its edge: about a third was a lean towards momentum,
+and what is left of the five-fund variant is still distinguishable from
+nothing. The stock portfolios keep none that is. They are small-company,
+profitable-company portfolios with a market beta near 1.1, and stock-factors
+earns less than those tilts would, after its trading costs. Two cautions: the
+factors are paper portfolios that pay no costs, and they describe stocks, not
+the bonds, gold and commodities the rotation also holds (hence 42%).
 
 **Sweeps.** One backtest's settings were chosen by someone who had seen the
 history. A sweep runs the whole neighbourhood of settings and shows:
@@ -647,30 +775,38 @@ strategies do: Screener, Backtest, trade lists and Ask.
   volatility, beta, largest daily move, size, dollar volume, turnover, five value
   ratios, four quality ratios, and revenue and asset growth. The models see each
   factor as its percentile among that month's stocks.
-- **Models:** gradient-boosted trees (XGBoost, `model=xgb`, the default) and a
-  ridge regression (`model=ridge`), the baseline the trees have to beat. Their
-  settings are fixed and conservative; with a few years of months, tuning would
-  mostly fit noise.
+- **Models:** gradient-boosted trees (XGBoost, `model=xgb`, the default), a
+  ridge regression (`model=ridge`), the baseline the trees have to beat, and the
+  same trees taught to rank returns over the next three months, not one
+  (`model=xgb_3m`). Their settings are fixed and conservative; with a few years
+  of months, tuning would mostly fit noise.
 - **Walk-forward:** each month is predicted by a model trained from scratch on
   the months whose returns were complete by that day, after at least 24 of them.
   The month just before is always left out, since its return finishes the day
   after the signal. Backtests replay these predictions, so they start once two
   years of history were available. A final model trained on every complete month
   scores later dates, such as the screener's latest close. Tests check that
-  rewriting the future changes no earlier prediction.
+  rewriting the future changes no earlier prediction. The three-month model
+  leaves out the three months before, for the same reason.
+- **Rebalancing:** monthly, or `rebalance=quarterly` for a quarter of the
+  rebalances.
 
 **Candidate signals.** A new group of inputs starts on trial
 (`features.CANDIDATES`). Every training run builds it, trains the main model
 once more with it added, and reports the month-by-month difference in ranking
 skill (`What the ... signals would add`), but the models that rank stocks don't
-use it until it has shown it helps. Four groups are on trial:
+use it until it has shown it helps. The three-month model gets the same test
+against three-month returns, a fairer one for signals that play out slowly. Six
+groups are on trial; none has earned its place:
 
-| Group | What it is | XGBoost's mean IC with it | Without | Months | t of the gain |
-|---|---|---|---|---|---|
-| Insider | Insiders' open-market buying and selling | 0.029 | 0.032 | 219 | -0.6 |
-| Earnings | The move around the latest results announcement; the change in quarterly earnings on a year earlier | 0.041 | 0.041 | 309 | -0.7 |
-| Issuance | Growth in shares outstanding over one and three years, splits taken out | 0.043 | 0.041 | 309 | 1.0 |
-| Filings | How much the annual report and its risk factors were rewritten | 0.032 | 0.034 | 246 | -0.7 |
+| Group | What it is | XGBoost's mean IC with it | Without | Months | t of the gain | t for the three-month model |
+|---|---|---|---|---|---|---|
+| Insider | Insiders' open-market buying and selling | 0.030 | 0.033 | 220 | -0.6 | -0.6 |
+| Filings | How much the annual report and its risk factors were rewritten | 0.032 | 0.034 | 247 | -0.9 | -1.1 |
+| Earnings | The move around the latest results announcement; the change in quarterly earnings on a year earlier | 0.040 | 0.042 | 310 | -1.9 | -1.8 |
+| Issuance | Growth in shares outstanding over one and three years, splits taken out | 0.042 | 0.042 | 310 | 0.4 | 0.8 |
+| Flags | Red-flag disclosures in the past year ([Red flags](#red-flags)) | 0.027 | 0.035 | 255 | -1.3 | -0.2 |
+| Short | Short interest from FINRA ([Short interest](#short-interest-finra)) | 0.042 | 0.047 | 106 | -0.9 | -0.9 |
 
 Issuance shows why the test is "what does it add" and not "does it work". Ranked
 by it alone, the stocks that issued the most shares lagged those that bought the
@@ -678,12 +814,25 @@ most back by 8% a year since 1999 (mean IC -0.030, t -4.5, as strong after 2016 
 before): as good as the best single input the models have. But the models
 already see most of it through asset growth, earnings yield and volatility, the
 company that prints shares being usually the one that loses money and grows its
-balance sheet. Added to them it lifts the mean IC by 0.001, which is not
-distinguishable from nothing. The reaction to results has carried no signal on
-its own in this universe of larger, liquid stocks since 2004 (mean IC 0.002).
+balance sheet. Added to them it lifts the mean IC by less than 0.001, which is
+not distinguishable from nothing. The reaction to results has carried no signal
+on its own in this universe of larger, liquid stocks since 2004 (mean IC 0.002).
 The filings signals are the opposite of issuance: unrelated to the other inputs,
 but weak alone (mean IC about 0.01), so there is little for the models to gain
 ([Company filings](#company-filings) has the study).
+
+**One month or three?** A holding period of weeks to months is closer to three
+months than one, so the third model learns three-month returns. It does not
+rank better. On the months both models ranked, its mean IC against three-month
+returns is 0.057 and the one-month model's is 0.057; against one-month returns
+it is 0.038 to 0.040 (t of the difference -1.1). What it does do is change its
+mind more slowly: held as 20 stocks and rebalanced monthly it makes about 160
+trades a year, against 230. Quarterly rebalancing roughly halves either model's
+trading (to about 100 and 80 trades a year), at a price: averaged over the
+three ways to place the quarters, the one-month model gave up 3 points of return
+a year with 20 stocks and 1.6 with 100, the three-month model under 1. The three
+placements differ from each other by up to 4 points a year, which says how
+little one backtest of these portfolios pins down.
 
 Train on friday's GPU and install the models on haruhi, from PowerShell on the
 dev machine, about once a month once a new month's returns are in:
@@ -700,14 +849,21 @@ correlation with next month's return), how often it was positive, and the best
 fifth's return less the worst fifth's. Models live in `data/ml/`.
 
 On full history the walk-forward gives about 310 out-of-sample months, from
-2001. As trained on 2026-12-01: XGBoost's scores had a mean IC of 0.041
-(t-statistic 6.1), ridge 0.036 and the untrained stock-factors score 0.030, and
+2001. As trained on 2026-12-02: XGBoost's scores had a mean IC of 0.042
+(t-statistic 6.2), ridge 0.035 and the untrained stock-factors score 0.030, and
 the skill showed in every sub-period, weakest in 2008-2019. Most of it is in
 spotting stocks to avoid: the worst-scored fifth returned about 0% a year, the
-other four fifths 7-13%. So the 20-stock portfolio captures little of it: after
-costs it returned more than SPY (9.9% a year against 8.6%) with a lower Sharpe
-ratio (0.42 against 0.44), six times its capital in turnover a year, and a 76%
-drawdown. `cg ml status` has the current figures.
+other four fifths 7-13%. A 20-stock portfolio captures little of that, and its
+backtest is not steady. Trained a day apart, on data the vendor had revised
+slightly in between, the same code gave 9.9% a year and then 13.4% (SPY 8.6%),
+with 14 or 15 of the 20 names in common at a typical rebalance; the drawdown
+was over 70% both times. The picks at the very top of a tree model's ranking
+turn on small differences. Ridge's barely moved (19.9 of 20 names, 8.6% and
+8.5%), and 100 stocks from the trees were steady too (12.6% and 12.5%). Two
+retrains on identical data give identical predictions, so it is the data, not
+the training, that moves. Read the 20-stock figure as "somewhere around 10 to
+13%", and prefer the 100-stock or blended versions for anything that has to be
+believed. `cg ml status` has the current figures.
 
 ## Track record
 
@@ -850,7 +1006,10 @@ updated in place whenever its instructions or tools change in
 | Command | What it does |
 |---|---|
 | `cg status` | Show tables, row counts, and last sync |
-| `cg update` | Reload tables Sharadar has republished, the Treasury's yields and the FRED series, then validate |
+| `cg update` | Reload tables Sharadar has republished, the Treasury's yields, the FRED series, French's factor returns and FINRA's short interest, then validate |
+| `cg factors [--update]` | The standard factor returns, from Kenneth French's data library |
+| `cg short [--update] [SYMBOLS]` | Short interest from FINRA: what is held, and the latest figures |
+| `cg flags show [TICKERS]` / `cg flags study` | Red flags in force now; did flagged stocks go on to lag? |
 | `cg rates [--update] [--days N]` | The latest Treasury yield curve |
 | `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
@@ -897,6 +1056,12 @@ in a couple of minutes.
 - `macro` has several rows for one figure when it was revised. Filter on
   `known_until IS NULL` for today's values, or on a day between `known_from` and
   `known_until` for what was known then.
+- `factor_returns` is in decimal returns a day and ends a month or two ago. It is
+  copyright Eugene F. Fama and Kenneth R. French: kept for personal research.
+- `short_interest` names a security by its symbol on the settlement date, with no
+  dot for a share class (`BRKB`), so join it to prices through
+  `Dataset.short_interest()`, not on `symbol = ticker`. A figure wasn't public
+  until seven business days after `settlement`.
 - The Sharadar licence is for personal use.
 
 ## Development and deployment
