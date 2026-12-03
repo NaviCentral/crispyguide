@@ -521,8 +521,9 @@ class Toolbox:
                 said = kinship.load(self.data_dir)
                 own = kinship.one(said, ticker)
                 text += "\n" + "\n".join([
-                    "From its latest annual report (risk factors and discussion; names "
-                    "that are ordinary words are left out, so the naming is a sample):",
+                    "From its latest annual report (risk factors and discussion; the "
+                    "naming is a sample, and a link not marked sure rests on one word "
+                    "alone, which may mean something else than the company):",
                     *kinship.describe(said, ticker), "Reads most like:", _csv(own["peers"]),
                     "Named by:", _csv(own["named_by"].head(40))])
                 tables.append((f"{ticker.upper()}: reads most like", own["peers"]))

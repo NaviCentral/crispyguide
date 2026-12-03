@@ -372,6 +372,8 @@ class Phrase:
             if label == "share":
                 rows.append(total.rename("companies"))
         out = pd.concat(rows, axis=1).reset_index().sort_values("share", ascending=False)
+        out = out[out["companies"].notna()]  # a sector with no one filing in the latest year
+        out["companies"] = out["companies"].astype(int)
         out.attrs.update({"year": latest, "before": latest - years})
         return out[["sector", "companies", "share", "share_before"]]
 

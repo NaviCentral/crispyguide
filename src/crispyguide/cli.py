@@ -612,17 +612,18 @@ def _filings_trends(settings, args) -> int:
               f"{sectors.attrs['before']}")
         for r in sectors.itertuples():
             print(f"  {r.sector:<26}{r.share:>7.1%}{_cell(r.share_before, '.1%'):>8}"
-                  f"   of {r.companies:,}")
+                  f"   of {int(r.companies):,}")
         added, dropped = found.changed()
         print("\nFirst to use it: " + named(found.first()))
         print(f"\nNew in their latest report ({len(added):,}): " + named(added))
         print(f"\nGone from their latest report ({len(dropped):,}): " + named(dropped))
         return 0
     if args.action == "kinship":
-        from .filings import kinship
+        from .filings import corpus, kinship
 
         if args.build:
-            built = kinship.build(data_dir, known, lambda text: print("  " + text, flush=True))
+            built = kinship.build(corpus.folder(settings), data_dir, known,
+                                  lambda text: print("  " + text, flush=True))
             print(f"{built['companies']:,} companies' latest reports compared; "
                   f"{built['mentions']:,} cases of one naming another")
         held = kinship.load(data_dir)
@@ -644,10 +645,11 @@ def _filings_trends(settings, args) -> int:
         for r in odd.head(args.top).itertuples():
             print(f"  {r.ticker:<7}{str(r.name)[:32]:<33}{str(r.sector)[:20]:<21}reads like "
                   f"{r.reads_like} ({r.reads_like_share:.0%})")
-        print("\nNamed in the most other companies' reports:")
+        print("\nNamed in the most other companies' reports (and in how many more by one "
+              "word alone,\nwhich may mean something else):")
         for r in kinship.most_named(held, args.top).itertuples():
             print(f"  {r.names:<7}{str(r.name)[:32]:<33}{str(r.sector)[:20]:<21}"
-                  f"{r.reports:>6,} reports")
+                  f"{r.reports:>6,} reports" + (f"  (+{r.more:,})" if r.more else ""))
         print("\n`cg filings kinship TICKER` shows one company.")
         return 0
     if args.action == "themes" and args.build:

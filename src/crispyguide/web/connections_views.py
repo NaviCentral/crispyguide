@@ -67,9 +67,12 @@ def _words(data_dir: Path) -> None:
         f"From the latest annual report of {held.meta['companies']:,} companies: its risk "
         "factors and management's discussion. Two companies read alike as far as the words "
         "that set their reports apart overlap. A company names another when that company's "
-        "name appears in its report: a customer, a supplier, a rival or a partner. Names "
-        "that are also ordinary words can't be told apart and are left out, so the naming "
-        "is a sample, not a census.")
+        "name is written in its report as a name: a customer, a supplier, a rival or a "
+        "partner. A name that is mostly ordinary words (Waste Management, Root) counts only "
+        "where it is written out with its legal ending, so the naming is a sample, not a "
+        "census. A link is sure when the name has several words or the report writes it out "
+        "somewhere; one word alone may be something else (Chevron is also a legal doctrine, "
+        "Miami a city).")
     ticker = st.text_input("A company", key="kin.ticker", placeholder="XOM")
     if ticker.strip():
         try:
@@ -91,12 +94,12 @@ def _words(data_dir: Path) -> None:
                 st.markdown(f"**Its report names** ({len(found['names']):,})")
                 st.dataframe(found["names"], hide_index=True, column_config={
                     "names": "Ticker", "name": "Company", "sector": "Sector",
-                    "times": "Times"})
+                    "times": "Times", "sure": "Sure"})
             with c3:
                 st.markdown(f"**Named by** ({len(found['named_by']):,})")
                 st.dataframe(found["named_by"], hide_index=True, column_config={
                     "ticker": "Ticker", "name": "Company", "sector": "Sector",
-                    "times": "Times"})
+                    "times": "Times", "sure": "Sure"})
     odd = kinship.unlike_their_sector(held)
     st.markdown(f"**Reading like another sector** ({len(odd):,})")
     st.caption("Six or more of the ten reports closest to theirs belong to a sector other "
@@ -105,8 +108,10 @@ def _words(data_dir: Path) -> None:
         "ticker": "Ticker", "name": "Company", "sector": "Sector", "reads_like": "Reads like",
         "reads_like_share": _pct("Of its ten closest")})
     st.markdown("**Named in the most other companies' reports**")
+    st.caption("Reports: those naming it for sure. More: those using one word alone.")
     st.dataframe(kinship.most_named(held, 60), hide_index=True, height=320, column_config={
-        "names": "Ticker", "name": "Company", "sector": "Sector", "reports": "Reports"})
+        "names": "Ticker", "name": "Company", "sector": "Sector", "reports": "Reports",
+        "more": "More, by one word"})
 
 
 def _together(held: links.Links) -> None:
