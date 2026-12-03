@@ -1,4 +1,5 @@
-"""A filing's HTML as plain text, and the two sections worth comparing year to year.
+"""A filing's HTML as plain text, the two sections worth comparing year to year, and
+the description of the business.
 
 Reports are large (an annual report with inline XBRL runs to several megabytes of
 HTML), so the tags are stripped with regular expressions rather than a parser:
@@ -18,13 +19,14 @@ _TAG = re.compile(rb"<[^>]*>")
 _SPACES = re.compile(r"[ \t\r\f\v\xa0]+")
 _LINES = re.compile(r"\s*\n\s*")
 # "Item 1A." at the start of a line, with whatever punctuation follows the number.
-_ITEM = re.compile(r"(?im)^\s*item\s+(1a|1b|2|7a|7|8)\b\s*[.:–—-]?")
+_ITEM = re.compile(r"(?im)^\s*item\s+(1a|1b|1|2|7a|7|8)\b\s*[.:–—-]?")
 _WORD = re.compile(r"[a-z]{2,}")
 MIN_SECTION = 1500  # characters: shorter is a table-of-contents line, not the section
 SECTIONS = {
     "risk": ("1a", ("1b", "2")),  # Risk Factors, up to Unresolved Staff Comments or Properties
     "mdna": ("7", ("7a", "8")),  # Management's Discussion, up to Market Risk or Financials
 }
+BUSINESS = ("1", ("1a", "1b", "2"))  # Business, up to Risk Factors (before 2005, Properties)
 
 
 def to_text(document: bytes) -> str:
@@ -41,18 +43,30 @@ def sections(text: str) -> dict[str, str]:
     found. A report names each item twice, in its table of contents and at the
     section itself, so the longest stretch from an item's heading to the next
     item's is the section."""
-    marks = [(m.start(), m.group(1).lower()) for m in _ITEM.finditer(text)]
-    found = {}
-    for name, (item, enders) in SECTIONS.items():
-        best = ""
-        for k, (start, label) in enumerate(marks):
-            if label != item:
-                continue
-            end = next((pos for pos, later in marks[k + 1:] if later in enders), None)
-            if end is not None and end - start > len(best):
-                best = text[start:end]
-        found[name] = best if len(best) >= MIN_SECTION else ""
-    return found
+    marks = _marks(text)
+    return {name: _longest(text, marks, item, enders)
+            for name, (item, enders) in SECTIONS.items()}
+
+
+def business(text: str) -> str:
+    """The description of the business (Item 1), found as sections() finds the others:
+    "" where it can't be."""
+    return _longest(text, _marks(text), *BUSINESS)
+
+
+def _marks(text: str) -> list[tuple[int, str]]:
+    return [(m.start(), m.group(1).lower()) for m in _ITEM.finditer(text)]
+
+
+def _longest(text: str, marks: list[tuple[int, str]], item: str, enders) -> str:
+    best = ""
+    for k, (start, label) in enumerate(marks):
+        if label != item:
+            continue
+        end = next((pos for pos, later in marks[k + 1:] if later in enders), None)
+        if end is not None and end - start > len(best):
+            best = text[start:end]
+    return best if len(best) >= MIN_SECTION else ""
 
 
 def passages(section: str, min_words: int = 40, max_words: int = 200) -> list[str]:
