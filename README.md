@@ -256,21 +256,21 @@ cg market list                              # the gauges and what they mean
 ### What companies are saying
 
 The **Reports** tab (and `cg filings phrase`, `themes`, `theme`) reads the annual
-reports themselves: the risk factors and management's discussion of 79,362
-reports from 7,779 companies, 2006 to now. They are kept in an index on the
+reports themselves: the risk factors and management's discussion of 80,518
+reports from 7,783 companies, 2006 to now. They are kept in an index on the
 server, so a search takes a few seconds and needs no NAS.
 
 **A phrase over the years.** How many companies' reports use a word or a
 phrase, each filing year, by sector, who used it first, and who added or
 dropped it in their latest report. Whole words, in order; `tariff*` also finds
-tariffs. Of the companies filing each year (3,535 so far in 2026):
+tariffs. Of the companies filing each year (3,539 so far in 2026):
 
 | Phrase | 2016 | 2023 | 2025 | 2026 | |
 |---|---|---|---|---|---|
-| tariff* | 33.5% | 58.2% | 79.8% | 89.1% | Real estate companies: 13% in 2023, 88% now |
+| tariff* | 33.4% | 58.2% | 79.8% | 89.1% | Real estate companies: 13% in 2023, 88% now |
 | artificial intelligence | 0.2% | 11.7% | 56.8% | 70.0% | Energy companies: 2% in 2023, 72% now |
-| supply chain | 30.4% | 78.0% | 77.2% | 78.8% | Doubled from 2019 to 2022, and stayed |
-| going concern | 17.3% | 19.3% | 16.9% | 17.2% | The peak was 19.6% in 2015; 29% of healthcare |
+| supply chain | 30.1% | 78.0% | 77.2% | 78.7% | Doubled from 2019 to 2022, and stayed |
+| going concern | 17.2% | 19.2% | 16.9% | 17.2% | The peak was 19.4% in 2015; 29% of healthcare |
 | glp-1 | 0.1% | 0.3% | 1.8% | 2.2% | Consumer defensive companies: none in 2023, 8.6% now |
 
 Under the counts the page shows **the same idea in other words**: the newly
@@ -280,47 +280,61 @@ they use it or not.
 **Risks that are spreading.** A risk passage is newly said when nothing in the
 same company's report of the year before comes close to it in meaning (the
 comparison described under [Company filings](#company-filings)). There are
-1,249,808 such passages. They are sorted by meaning into 300 themes, and a
-theme's share is the companies adding to it in a year, of those whose report
-could be compared. "Usual" is the average of the five years before.
+1,278,522 such passages. They are sorted by meaning into 300 themes, each titled
+by Claude from its most typical passages, and a theme's share is the companies
+adding to it in a year, of those whose report could be compared. "Usual" is the
+average of the five years before. Each month the sorting starts from the last
+month's themes, so a theme keeps its number and its title, and moves only as far
+as the new reports pull it.
 
 | Spreading most in 2026 | Share | Usual | |
 |---|---|---|---|
-| Artificial intelligence: flawed or biased output | 28.5% | 7.6% | 1.8% in 2023 |
-| Tariffs and trade policy | 21.7% | 6.7% | 22.3% in 2025; the peak before that was 13.4% in 2019 |
-| Artificial intelligence: regulation and privacy | 19.6% | 5.7% | |
-| Tax law | 8.6% | 5.0% | 2.8% in 2025 |
-| A government shutdown | 5.4% | 3.1% | 6.1% in 2025 |
-| Digital assets | 3.0% | 1.0% | 64 of the 98 companies are financial |
+| Business use of AI technologies | 26.6% | 7.7% | 1.8% in 2023, 16.8% in 2024 |
+| Company use of AI | 21.2% | 5.1% | 1.4% in 2023, 10.8% in 2024 |
+| Tariffs and trade policy changes | 21.3% | 6.5% | 22.4% in 2025; the peak before that was 13.2% in 2019 |
+| US tax law changes | 9.7% | 5.6% | 3.4% in 2025 |
+| FDA disruptions and government shutdowns | 5.5% | 3.3% | 5.9% in 2025 |
+| Dependence on third-party cloud providers | 3.8% | 2.0% | 1.8% in 2025 |
+| Uncertain cryptocurrency regulation | 2.9% | 0.9% | 1.2% in 2025 |
 
 | Fading most | Share | Usual | Peak |
 |---|---|---|---|
-| Covid (five themes) | 0.2% to 1.6% | 8% to 18% | 2021 |
-| ESG scrutiny | 3.8% | 11.0% | 2023 |
-| The end of LIBOR | 0.1% | 5.6% | 2020 |
-| Russia and Ukraine | 2.4% | 7.9% | 2023 |
-| Climate change, physical risks | 3.4% | 8.7% | 2022 |
-| Inflation and interest rates | 2.8% | 7.0% | 2023 |
+| COVID-19 (three themes) | 0.3% to 0.7% | 11.7% to 20.5% | 2021 |
+| ESG scrutiny and stakeholder expectations | 2.4% | 9.7% | 2023 |
+| Russia-Ukraine war and sanctions | 2.3% | 7.8% | 2023 |
+| LIBOR phase-out and replacement rates | 0.1% | 5.6% | 2020 |
+| ESG and climate disclosure scrutiny | 5.2% | 9.5% | 2022 |
+| Rising inflation and costs | 2.6% | 6.8% | 2023 |
+| Physical effects of climate change | 2.3% | 5.3% | 2022 |
+| Cyberattacks and security breaches | 11.4% | 14.3% | 2024 |
 
 For one theme the page gives its years, the passages most typical of it, who
 raised it first and which sectors are adding to it now.
 
 What to keep in mind:
 
-- **The themes are the computer's.** It names each by the words that set its
-  passages apart ("tariffs, trade policies, retaliatory, trade policy"); the
-  titles in the tables above are a reading of those. It splits where a person
-  wouldn't: two of the top three are both artificial intelligence. Read the
-  passages before trusting a name. Naming the themes with Claude would read
-  better and cost money, so it isn't done.
+- **The computer sorts, Claude titles.** The sorting is by meaning alone, and
+  Claude (Opus 5.5) titles each theme from its distinctive words and a dozen of
+  its most typical passages, with a sentence saying what they are about. All
+  300 cost $3.40 the first time; a theme that hasn't moved keeps its title. The
+  sorting splits where a person wouldn't: two themes are artificial
+  intelligence, two cryptocurrency, three covid, and several tax. A title is a
+  reading of the passages, so read them before trusting it (`cg filings theme
+  N`, or the Reports tab).
 - **Some reports have gaps.** The sections can't be found in every report: of
-  the 3,668 filed in 2026, 222 have next to no risk factors (under 2,000
-  characters found), 192 next to no discussion, and 125 neither. A phrase's
+  the 3,673 filed in 2026, 223 have next to no risk factors (under 2,000
+  characters found), 194 next to no discussion, and 126 neither. A phrase's
   share is of the companies whose report has the section.
-- **Some companies are missing.** Reports are fetched under the SEC number the
-  data vendor lists today, so a company that has moved to a new number has no
-  history. Exxon Mobil, now listed under a holding company's number, is
-  absent. 210 of the 7,987 companies have no report at all.
+- **Not every report is held.** Of the 83,184 annual filings since 2006 that
+  the fundamentals know of, 77,786 (93.5%) are. Another 814 are forms that
+  aren't read (20-F and 40-F from foreign companies, 10-KSB from small ones).
+  About 3,100 are figures taken from a prospectus before the company's first
+  annual report, so there is nothing to fetch, and about 1,500 have no
+  explanation yet. 1,155 of the reports held were filed under a company's
+  earlier SEC number and found as described under
+  [Company filings](#company-filings): 131 companies, among them ExxonMobil's
+  21 years, Alphabet's as Google, Disney, BlackRock, DuPont's as Dow Chemical
+  and Broadcom's as Avago.
 
 ```
 cg filings phrase "tariff*"          # by year and sector, first users, added and dropped
@@ -379,13 +393,13 @@ the airlines, and a typical week's rise in the 10-year yield with -2.2% to
 and they change.
 
 **In their own words** uses each company's latest annual report instead of
-its price: 4,069 companies (`cg filings kinship`, and the tab's third page).
+its price: 4,072 companies (`cg filings kinship`, and the tab's third page).
 
 - **Who reads alike.** Each report is reduced to the words that set it apart,
   and two companies are alike as far as those overlap. A company's ten closest
   are usually its industry: Nvidia's include AMD, Super Micro, Ambarella and
   Monolithic Power; Waste Management's start with Waste Connections, Republic
-  Services and Casella. For 312 companies most of the ten are in another
+  Services and Casella. For 316 companies most of the ten are in another
   sector: Cass Information Systems, classed with industrials, reads like a
   financial company; Krispy Kreme, classed as consumer defensive, like the
   consumer cyclical companies; Mammoth Energy Services, an industrial, like
@@ -397,15 +411,15 @@ its price: 4,069 companies (`cg filings kinship`, and the tab's third page).
   part of a longer name ("Vertex Pharmaceuticals" is not Vertex Inc). A name
   made of ordinary words counts only with its legal ending ("Root, Inc.").
 
-Of 7,915 links, 5,038 are sure: the name has several words, or the report
-writes it out somewhere. The other 2,877 rest on one word alone and are shown
+Of 7,960 links, 5,047 are sure: the name has several words, or the report
+writes it out somewhere. The other 2,913 rest on one word alone and are shown
 apart, because nothing in the wording tells them from something else. Chevron
 is named for sure in 6 reports; 160 more use the word, and in most of those it
 is the Chevron doctrine, which the Supreme Court overruled in 2024.
 
-Named for sure in the most reports: two banks, Bank of America (229) and
-JPMorgan Chase (219); then the drug makers (Bristol Myers Squibb 101, Eli
-Lilly 88, Johnson & Johnson 79, Merck 72). Myriad Genetics (66) and Wayfair
+Named for sure in the most reports: the banks, Bank of America (229),
+JPMorgan Chase (220) and Goldman Sachs (89), and the drug makers (Bristol Myers
+Squibb 101, Eli Lilly 88, Johnson & Johnson 79, Merck 72). Myriad Genetics (66) and Wayfair
 (44) are high on the list because Supreme Court cases carry their names. Both
 lists are a sample: most customers and competitors are named in the
 description of the business, which isn't read.
@@ -934,10 +948,12 @@ they stopped when run again.
 **Theme titles.** `themes --name` sends each theme's distinctive words and a
 dozen of its most typical passages to Claude (Opus 5.5, `CG_THEME_MODEL` to
 change it) and keeps the title and sentence that come back. A title is
-remembered with its theme's centre, and a theme that hasn't moved keeps it, so
-after the first month only new or moved themes are asked about. A run stops
-asking once it has spent `CG_THEME_BUDGET_USD` (default $10); the themes left
-keep their words.
+remembered with its theme's centre, and a theme that hasn't moved keeps it.
+`themes --build` starts from the last themes (`--afresh` from scattered
+passages), so after the first month only the few that moved are asked about. A
+run stops asking once it has spent `CG_THEME_BUDGET_USD` (default $10); the
+themes left keep their words. Titling all 300 the first time cost $3.40; a
+build after that asked about ten, for $0.11.
 
 **Reports under an earlier SEC number.** A company that reorganises (a new
 holding company, a merger of equals) registers with the SEC afresh, and its
@@ -951,6 +967,13 @@ company's own first report uses that name, because companies that file on the
 last day allowed share their days with hundreds of others. Its reports are
 kept as the company's own. A report two companies filed jointly (Southern
 Company with the gas company it bought) is kept for the one still trading.
+
+**One ticker per company.** The data vendor lists some companies under several
+tickers: one from before a bankruptcy and one after (EKDKQ and KODK for Kodak),
+or one per share class (GOOGL and GOOG). The fetch keeps one, still trading and
+of the class the models rank (KODK, GOOGL), and gives it to every report of the
+company held, so its reports, and its measures in the lake, go by the ticker it
+trades under.
 
 `cg filings fetch --universe pilot` keeps to the S&P 500 set, and `--since` sets
 the first filing date. A company fetched in full in the past five days, from a

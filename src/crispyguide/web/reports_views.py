@@ -184,14 +184,15 @@ def _themes_view(data_dir: Path, known: pd.DataFrame, key: str) -> None:
     st.caption(
         f"Every risk passage with no match in the same company's report of the year before "
         f"({held.meta['passages']:,} of them) is sorted by meaning into {held.meta['themes']} "
-        f"themes, each named by the words that set it apart. A theme's share is the companies "
-        f"adding to it in {latest}, of those whose report could be compared; \"usual\" is "
-        f"the average of the {trends.USUAL_YEARS} years before. "
+        f"themes. A theme's share is the companies adding to it in {latest}, of those whose "
+        f"report could be compared; \"usual\" is the average of the {trends.USUAL_YEARS} "
+        f"years before. "
         + ("Each is titled by Claude from its most typical passages, beside the words that "
            "set it apart; a theme the computer grouped may hold more than one subject, so "
            "read the passages before trusting a title."
            if held.table["title"].notna().any() else
-           "The names are the computer's: read the passages before trusting one."))
+           "Each is named by the words that set it apart, which the computer picks: read "
+           "the passages before trusting one."))
     fading = st.toggle("Show the ones falling away instead", key="reports.fading")
     ranked = trends.spreading(held, fading=fading)
     ranked = ranked.assign(shown=[trends.label(r) for r in ranked.to_dict("records")])
