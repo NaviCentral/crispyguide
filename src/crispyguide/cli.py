@@ -838,6 +838,8 @@ def cmd_filings(settings, args) -> int:
             print(f"{len(found):,} earlier SEC numbers found for {found['cik'].nunique():,} "
                   f"companies; {mended['added']:,} of their reports added after "
                   f"{client.requests - asked:,} requests; {len(mended['failed'])} problems")
+            if mended["renamed"]:
+                print(f"{mended['renamed']:,} reports given their company's ticker of today")
             for line in mended["failed"][:10]:
                 print("  " + line[:200])
         return 0

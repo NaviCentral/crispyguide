@@ -243,6 +243,17 @@ def test_the_full_universe_is_every_company_that_was_ever_big_enough(tmp_path):
     late = corpus.full_universe(data, since=str(DATES[-10].date()),
                                 min_mcap=float(caps["top"].max()) * 1.01)
     assert late.empty
+    # A company listed under two tickers, an old one since delisted: once, under the
+    # one still trading.
+    tables = synthetic_tables()
+    tickers = tables["tickers"]
+    old = tickers["ticker"] == "S01"
+    tickers.loc[old, "isdelisted"] = "Y"
+    tickers.loc[old, "secfilings"] = tickers.loc[tickers["ticker"] == "S02", "secfilings"].iloc[0]
+    twice = corpus.full_universe(build_lake(tmp_path / "twice", tables),
+                                 since=str(DATES[0].date()), min_mcap=1.0)
+    assert len(twice) == 39 and twice.set_index("cik").loc[1002, "ticker"] == "S02"
+    assert twice["ticker"].is_monotonic_increasing
 
 
 def test_a_rewritten_risk_section_scores_as_changed(tmp_path):

@@ -151,7 +151,9 @@ def _run(settings, say, sec, encoder, claude, today) -> dict:
                              client, corpus.FULL_SINCE, today=today)
         problems = len(got["failed"]) + len(mended["failed"])
         done(f"{got['reports']:,} reports held, {mended['added']:,} of them just added from "
-             f"{len(mended['found']):,} earlier SEC numbers; {problems} problems")
+             f"{len(mended['found']):,} earlier SEC numbers; {problems} problems"
+             + (f"; {mended['renamed']:,} given their company's ticker of today"
+                if mended.get("renamed") else ""))
 
         begin("embed")
         table = embed.run(root, encoder or embed.encoder())

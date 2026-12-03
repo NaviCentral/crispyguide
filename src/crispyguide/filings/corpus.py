@@ -84,7 +84,10 @@ def full_universe(data: Dataset, since: str = FULL_SINCE,
                   min_mcap: float = FULL_MIN_MCAP) -> pd.DataFrame:
     """Every company the models could have ranked: ordinary US shares worth at least
     `min_mcap` (USD millions) on some day since `since`, delisted ones included, with
-    the SEC's number for each: ticker, cik, name."""
+    the SEC's number for each: ticker, cik, name. A company the data vendor lists
+    under several tickers (one from before a bankruptcy, one after) is listed once,
+    under the one still trading, or failing that the one that traded last: KODK, not
+    EKDKQ."""
     found = data.query(
         """
         WITH big AS (SELECT DISTINCT ticker FROM daily
@@ -96,10 +99,10 @@ def full_universe(data: Dataset, since: str = FULL_SINCE,
                  LEFT JOIN last ON last.ticker = big.ticker
         WHERE list_contains($categories, t.category) AND coalesce(t.exchange, '') <> 'OTC'
           AND regexp_matches(t.secfilings, 'CIK=\\d+')
-        ORDER BY t.ticker
+        ORDER BY coalesce(t.isdelisted, 'N') = 'Y', last.day DESC NULLS LAST, t.ticker
         """, {"floor": float(min_mcap), "since": pd.Timestamp(since).date(),
               "categories": list(STOCK_CATEGORIES)})
-    return found.drop_duplicates("cik")
+    return found.drop_duplicates("cik").sort_values("ticker", ignore_index=True)
 
 
 def index(root: Path) -> pd.DataFrame:
@@ -135,6 +138,21 @@ def _save_index(root: Path, rows: pd.DataFrame) -> None:
     tmp = root / "index.parquet.tmp"
     rows.to_parquet(tmp, index=False)
     os.replace(tmp, root / "index.parquet")
+
+
+def retick(root: Path, universe: pd.DataFrame) -> int:
+    """Give every report the ticker its company has in `universe`, so that one
+    company's reports aren't split between tickers: those fetched before a company
+    came out of bankruptcy, or under another share class, and those since. Reports
+    of a company not in it keep theirs. Returns how many reports changed."""
+    rows = index(root)
+    now = rows["cik"].astype("int64").map(
+        dict(zip(universe["cik"].astype("int64"), universe["ticker"])))
+    change = now.notna() & (now != rows["ticker"])
+    if change.any():
+        rows.loc[change, "ticker"] = now[change]
+        _save_index(root, rows)
+    return int(change.sum())
 
 
 def raw_path(root: Path, cik: int, accession: str) -> Path:
@@ -513,14 +531,16 @@ def fetch_earlier(root: Path, found: pd.DataFrame, edgar: Edgar, since: str = FU
 def mend(root: Path, universe: pd.DataFrame, annual: pd.DataFrame, edgar: Edgar,
          since: str = FULL_SINCE, today=None, progress=None) -> dict:
     """Find the companies whose earlier annual reports sit under another SEC number,
-    and fetch those reports. The numbers found are kept in <filings dir>/earlier.json."""
+    and fetch those reports. The numbers found are kept in <filings dir>/earlier.json.
+    First every report held is given its company's ticker of today (retick)."""
+    renamed = retick(root, universe)
     filed = forms(root, edgar, since, today)
     found = confirm(root, earlier(universe, annual, filed))
     done = fetch_earlier(root, found, edgar, since, progress)
     (root / "earlier.json").write_text(json.dumps(
         {"at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
          "found": found.to_dict("records")}, indent=1))
-    return {**done, "found": found}
+    return {**done, "found": found, "renamed": renamed}
 
 
 def earlier_found(root: Path) -> pd.DataFrame:

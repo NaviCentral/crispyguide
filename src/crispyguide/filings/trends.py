@@ -217,12 +217,17 @@ def _write(table: pd.DataFrame, path: Path) -> None:
 
 
 def corpus_stamp(root: Path) -> dict:
-    """What the corpus on the NAS holds: a build from the same stamp needn't be redone."""
+    """What the corpus on the NAS holds: a build from the same stamp needn't be redone.
+    A company given another ticker changes it too."""
+    import hashlib
+
     held = corpus.index(root)
     vectors = root / "semantic.parquet"
+    pairs = held[["cik", "ticker"]].drop_duplicates().sort_values(["cik", "ticker"])
     return {"reports": int(len(held)), "latest": str(pd.to_datetime(held["filed"]).max().date())
             if len(held) else None,
             "embedded": int(vectors.stat().st_mtime) if vectors.exists() else None,
+            "tickers": hashlib.sha256(pairs.to_csv(index=False).encode()).hexdigest()[:12],
             "build": BUILD}
 
 

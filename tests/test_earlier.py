@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 from test_filings import CONTACT, FakeSec, Reply, hashing_encoder, lake_and_sec, report, sentences
 
-from crispyguide.filings import corpus, edgar, embed
+from crispyguide.filings import corpus, edgar, embed, trends
 
 
 def master(rows) -> Reply:
@@ -197,6 +197,7 @@ def test_earlier_reports_are_fetched_and_kept_as_the_companys_own(tmp_path):
 
     done = corpus.mend(root, universe, annual, client, "2019-01-01", today="2023-03-01")
     assert done["added"] == 2 and not done["failed"] and done["companies"] == 1
+    assert done["renamed"] == 0
     assert done["found"][["ticker", "cik", "filer", "by", "reports"]].values.tolist() == [
         ["S00", 1000, 5000, "name", 2]]
     held = corpus.index(root)
@@ -222,6 +223,17 @@ def test_earlier_reports_are_fetched_and_kept_as_the_companys_own(tmp_path):
     # And fetching the usual way neither loses them nor fetches them twice.
     corpus.fetch(root, universe, client, relist_days=0)
     assert len(corpus.index(root)) == 32
+
+    # The company trades under a new ticker: every report of it is given that one, and
+    # what is built from the corpus knows to be built again.
+    stamp = trends.corpus_stamp(root)
+    renamed = universe.assign(ticker=universe["ticker"].replace({"S00": "NEW0"}))
+    assert corpus.retick(root, renamed) == 5
+    held = corpus.index(root)
+    assert set(held.loc[held["cik"] == 1000, "ticker"]) == {"NEW0"}
+    assert (held["ticker"] == "S01").sum() == 3
+    assert trends.corpus_stamp(root) != stamp
+    assert corpus.retick(root, renamed) == 0
 
 
 def test_a_report_filed_jointly_goes_to_the_company_still_trading(tmp_path):
