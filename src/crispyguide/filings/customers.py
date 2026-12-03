@@ -53,7 +53,7 @@ from . import corpus, kinship, trends
 from . import text as texts
 
 BUILD = 1  # raise when what is read from a report changes: every report is read again
-LINKS_BUILD = 3  # raise when how links are found changes
+LINKS_BUILD = 4  # raise when how links are found changes
 SHARDS = trends.SHARDS
 WORKERS = trends.WORKERS
 SAVE_EVERY = 500  # reports read between saves of a part, so a run cut short loses little
@@ -327,6 +327,9 @@ _SUPPLIED = re.compile(r"\b(?:(?:sales?|resales?|purchases?|licen[sc]es?) (?:of|
                        r"manufactured by|licensed from|brands? (?:of|from|such as|including)|"
                        r"products? (?:of|from|such as|including))\s+"
                        r"(?-i:(?:[A-Z][\w&'’.-]*,?\s+(?:and\s+|or\s+)?){0,4})$", re.I)
+# Named as a source or a rival, not a customer.
+_NOT_A_CUSTOMER = re.compile(r"\b(?:according to|source:|competitors?\b[^.;]{0,40}?\b(?:is|are|"
+                             r"include|includes|including|such as))\s+$", re.I)
 _BRANDED = re.compile(r"^(?:’s|'s)?(?:[\s-]+(?i:brand|brands|branded)|\s+products)\b")
 _LISTED_WITH = re.compile(r"^(?:\s*,?\s*(?:inc|corp|corporation|co|company|ltd|llc)\.?)?"
                           r"\s*,?\s*(?:and\s+|or\s+|&\s+)?(?:the\s+)?$", re.I)
@@ -491,6 +494,7 @@ class Directory:
             if not (cik in own or _within(sentence, words, i, j)
                     or _TAKEN_OVER.search(sentence[max(0, start - 100) : start])
                     or _SUPPLIED.search(sentence[max(0, start - 100) : start])
+                    or _NOT_A_CUSTOMER.search(sentence[max(0, start - 80) : start])
                     or _BRANDED.match(sentence[end : end + 12])):
                 hits.append((start, end, cik, ordinary))
             i = j + 1
@@ -606,6 +610,12 @@ _OTHERS = re.compile(r"\b(?:largest|top|biggest|major|significant|other)\s+(?:\w
                      r"\btotal of\b|\ball (?:of )?(?:our )?customers\b|\bcombined\b|"
                      r"\bcollectively\b|\bjointly\b", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+# A share of something other than revenue: "43% of the Company's total assets".
+_NOT_REVENUE = re.compile(r"^(?:(?!\b(?:sales|revenues?)\b)[^.;]){0,40}?\b(?:assets|receivables?|"
+                          r"employees|inventor(?:y|ies)|purchases|payables?|backlog|shares)\b",
+                          re.I)
+# Another company's name joined to this one before the share: theirs together.
+_JOINED = re.compile(r"^\s*,?\s*(?:and|&)\s+(?:the\s+)?[A-Z]")
 _EACH = re.compile(r"\beach\b", re.I)
 
 
@@ -620,6 +630,8 @@ def _groups(sentence: str) -> list[tuple[int, int, list[float]]]:
                 or _CHANGE_BEFORE.search(before) or _CHANGE_AFTER.search(after)):
             continue
         value = float(m.group(1))
+        if _NOT_REVENUE.match(sentence[m.end() : m.end() + 80]):
+            continue
         if groups and _JOIN.match(sentence[groups[-1][1] : m.start()]):
             groups[-1] = (groups[-1][0], m.end(), [*groups[-1][2], value])
         else:
@@ -670,7 +682,9 @@ def shares(sentence: str, found: list[tuple[int, int, int]]) -> dict[int, float 
             continue
         start, _, values = own[0]
         between = sentence[end:start]
-        if start - end > MAX_SHARE_GAP or _OTHERS.search(between):
+        alone = not (_JOINED.match(between) and "respectively" not in sentence.lower()
+                     and not _EACH.search(between))
+        if start - end > MAX_SHARE_GAP or _OTHERS.search(between) or not alone:
             run = []  # a share further off, or of a group of customers: not theirs
             continue
         if len(run) == 1:

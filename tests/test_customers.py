@@ -162,6 +162,10 @@ def test_not_a_name_inside_a_longer_one_nor_one_whose_products_are_sold():
     assert named("HP products represent approximately 8% of our total sales.") == []
     assert named("The agreements require us to pay Walmart a fee of 2% of gross revenues.") == []
     assert named("Sales to Apple 3000 Ltd accounted for 9% of revenue.") == []
+    assert named("According to Amazon, hospitals accounted for 9% of pharmaceutical sales.") \
+        == []
+    assert named("Our primary competitor in pineapples is Walmart; pineapples accounted for 8% "
+                 "of revenues.") == []
 
 
 def test_a_name_that_is_also_a_word_needs_the_report_to_say_it_is_a_name():
@@ -244,6 +248,12 @@ def test_a_report_can_give_a_company_a_short_name_of_its_own():
     # A share of a group of customers is not the company's.
     ("The Company's sales to Forest River and Target, on a combined basis, accounted for 49% "
      "of net sales.", {"TGT": None}),
+    ("Revenue from our two largest customers, Ford and BAE Systems represented 41% of our "
+     "revenue.", {"F": None}),
+    ("Ford and BAE Systems each represented 12% of our revenue.", {"F": 12.0}),
+    # Nor is a share of something else.
+    ("Target represented approximately 43% of the Company's total assets and 24% of its "
+     "total revenues.", {"TGT": 24.0}),
     ("In 2025, one customer, General Motors, accounted for more than 10% of our consolidated "
      "revenues, and our five largest customers accounted for 80% of our consolidated revenues.",
      {"GM": None}),
