@@ -53,7 +53,7 @@ from . import corpus, kinship, trends
 from . import text as texts
 
 BUILD = 1  # raise when what is read from a report changes: every report is read again
-LINKS_BUILD = 4  # raise when how links are found changes
+LINKS_BUILD = 5  # raise when how links are found changes
 SHARDS = trends.SHARDS
 WORKERS = trends.WORKERS
 SAVE_EVERY = 500  # reports read between saves of a part, so a run cut short loses little
@@ -724,6 +724,19 @@ def links_of(names: Directory, report: dict, own=frozenset()) -> list[dict]:
     formal = {_key(m.group(1)) for text in (business, joined) for m in _FORMAL.finditer(text)}
     local = names.defined(business, filed, own, formal)
     local.update(names.defined(joined, filed, own, formal))
+    # A company named in full ("Ford Motor Company") goes by its first word in the rest
+    # of the report ("Ford"), unless that word is another company's whole name.
+    firsts: dict[str, set[int]] = {}
+    for sentence in sentences_:
+        for start, end, cik in names.find(sentence, filed, own, local, formal):
+            written = _TEXT_WORD.findall(sentence[start:end])
+            word = _key(written[0]) if len(written) > 1 else ""
+            if (len(word) >= 3 and word not in _GENERIC and word not in names.wordy
+                    and not any(kind == "name" for _, kind in names.keys.get(word, ()))):
+                firsts.setdefault(word, set()).add(cik)
+    for word, ciks in firsts.items():
+        if len(ciks) == 1 and word not in local:
+            local[word] = next(iter(ciks))
     found: dict[int, list[dict]] = {}
     for sentence in sentences_:
         named = names.find(sentence, filed, own, local, formal)

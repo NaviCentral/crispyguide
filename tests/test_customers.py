@@ -191,6 +191,28 @@ def test_a_name_that_is_also_a_word_needs_the_report_to_say_it_is_a_name():
         "TGT"]
 
 
+def test_a_company_named_in_full_goes_by_its_first_word_in_the_rest_of_the_report():
+    names = customers.make_directory(
+        pd.DataFrame({"cik": [37996, 1467858, 320193, 1418121],
+                      "ticker": ["F", "GM", "AAPL", "APLE"],
+                      "name": ["FORD MOTOR CO", "GENERAL MOTORS CO", "APPLE INC",
+                               "APPLE HOSPITALITY REIT INC"]}),
+        pd.DataFrame(columns=["cik", "name"]),
+        pd.DataFrame({"cik": [9], "name": ["FORD FOUNDATION HOLDINGS"]}),  # "Ford" is two's
+        pd.DataFrame(columns=["cik", "first", "last"]))
+    sentence = ("In 2014, General Motors and Ford, two of the largest automotive manufacturers, "
+                "accounted for 22% and 21% of our net sales, respectively.")
+    report = {"filed": "2015-02-10", "business": "", "customers": [sentence]}
+    assert {names.tickers[r["customer_cik"]]: r["share"]
+            for r in customers.links_of(names, report)} == {"GM": None}
+    report["customers"] = ["Ford Motor Company and General Motors Company are our largest "
+                           "customers, representing 43% of our sales.", sentence,
+                           "Apple Hospitality REIT and Apple accounted for 10% of revenue."]
+    assert {names.tickers[r["customer_cik"]]: r["share"]
+            for r in customers.links_of(names, report)} == {
+        "F": 21.0, "GM": 22.0, "APLE": None, "AAPL": None}
+
+
 def test_a_report_can_give_a_company_a_short_name_of_its_own():
     business = ('We supply seats to General Motors Company ("GM"), Ford and others. Our '
                 'contract with Walmart Inc. and its subsidiaries (“Wally”) runs to 2030.')
