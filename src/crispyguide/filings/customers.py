@@ -16,9 +16,14 @@ that a report names there, with the share of revenue it gives that company when
 the sentence says which share is whose. A company is looked for under every name
 it has filed under ("Wal-Mart Stores" before 2018, "Walmart" after), under the
 short name the report itself gives it ('General Motors Company ("GM")'), and by
-its first word alone where no other company filing with the SEC has a name that
-starts with it ("Costco"). A name more than one company has used goes to the one
-listed when the report was filed, or to none.
+its first word alone where no other listed company's name starts with it
+("Costco"). A name more than one company has used goes to the one listed when the
+report was filed, or to none. A name that is also an ordinary word (Target,
+Regions, Under Armour's "Under") counts only where the report writes it out with
+its legal ending somewhere ("Target Corporation") or lists it beside another
+company; one inside a longer name ("National Grid", "Coca-Cola European
+Partners") doesn't count, nor one whose products are what is sold ("sales of
+Microsoft products").
 
 These are a supplier's own account of its largest customers, so a company's
 suppliers here are the companies that name it: those that depend on it, not
@@ -48,7 +53,7 @@ from . import corpus, kinship, trends
 from . import text as texts
 
 BUILD = 1  # raise when what is read from a report changes: every report is read again
-LINKS_BUILD = 1  # raise when how links are found changes
+LINKS_BUILD = 2  # raise when how links are found changes
 SHARDS = trends.SHARDS
 WORKERS = trends.WORKERS
 SAVE_EVERY = 500  # reports read between saves of a part, so a run cut short loses little
@@ -60,6 +65,9 @@ ASSUMED_SHARE = 10.0  # percent: a customer named without a share brings in at l
 STALE_YEARS = kinship.STALE_YEARS  # a company whose latest report is older is left out
 EARLY_YEARS = 1.0  # a company counts as listed from this long before its first price
 LATE_YEARS = 1.5  # and until this long after its last: a report looks back over a year
+WORDY = 0.1  # a name's word written small in more of its places than this is a word too
+MIN_SEEN = 5  # places a word must be seen in to be judged
+MAX_SHARE_GAP = 300  # characters: a share further from its company than this isn't its
 COLUMNS = ["cik", "accession", "filed", "business", "customers", "suppliers", "build"]
 LINK_COLUMNS = ["ticker", "cik", "accession", "filed", "customer", "customer_cik", "share",
                 "sentence"]
@@ -278,11 +286,47 @@ health healthcare medical financial bank capital technology technologies systems
 general first new department defense army navy air force medicare medicaid our the we its
 other one two three four five ten top largest major direct partners partner holdings trust
 power electric gas oil water home office club stores store wholesale online digital network
-networks food foods brands brand""".split())
+networks food foods brands brand md us uk eu usa llc lp ceo cfo fda dod cms ice it ai ip na
+pc tv hr oem odm ems gpo gpos dot dots rms apac emea
+alabama alaska arizona arkansas california colorado connecticut delaware florida georgia
+hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts
+michigan minnesota mississippi missouri montana nebraska nevada hampshire jersey york
+carolina dakota ohio oklahoma oregon pennsylvania rhode tennessee texas utah vermont virginia
+washington wisconsin wyoming atlantic gulf coastal mountain valley river northern southern
+eastern western midwest midwestern northeast northwest southeast southwest boston chicago
+houston dallas denver atlanta miami phoenix seattle detroit oxford cambridge london paris
+tokyo toronto ontario quebec alberta australia england britain british france french italy
+spain ireland israel russia singapore""".split())
+# Words a sentence can start with before a name: "Including Walmart", "Customer Avnet".
+_OPENERS = frozenset("""in during for from including include includes both also additionally
+through with of and as at by while since following to the our its their such like namely only
+each when whereas although however furthermore moreover then customer customers client clients
+distributor distributors""".split())
+# What may follow a one-word name without making it another, longer name: "Verizon Wireless".
+_DIVISIONS = frozenset("""wireless mobility web services stores store cloud retail pharmaceutical
+pharmaceuticals pharmacy health healthcare aerospace defense communications networks
+technologies technology usa us america americas international global worldwide enterprise
+enterprises energy motor motors automotive commercial semiconductor labs laboratories corporate
+federal government supply distribution logistics wholesale club marketplace canada mexico
+europe japan china uk""".split())
+_LEGAL_WORDS = frozenset("""inc incorporated corp corporation co company companies ltd limited
+llc lp plc nv sa ag se holdings holding group trust""".split())
 _LINKING = frozenset({"of", "and", "the", "&", "de", "du", "la", "for"})
 _TEXT_WORD = re.compile(r"[A-Za-z0-9&](?:[A-Za-z0-9&.'’\-]*[A-Za-z0-9&])?")
 _TAKEN_OVER = re.compile(r"\b(?:acqui\w*|merger|merged|divest\w*|spin-?off|spun off|"
-                         r"disposition)\b[^.;]{0,50}$", re.I)
+                         r"disposition)\b[^.;]{0,90}$", re.I)
+# The company's products are what is sold, not the company the sales are to.
+_SUPPLIED = re.compile(r"\b(?:(?:sales?|resales?|purchases?|licen[sc]es?) (?:of|in)|"
+                       r"(?:purchase[sd]?|bought|buy) (?:[\w-]+ ){0,4}from|supplied by|"
+                       r"manufactured by|licensed from|brands? (?:of|from|such as|including)|"
+                       r"products? (?:of|from|such as|including))\s+"
+                       r"(?-i:(?:[A-Z][\w&'’.-]*,?\s+(?:and\s+|or\s+)?){0,4})$", re.I)
+_BRANDED = re.compile(r"^(?:’s|'s)?[\s-]+(?:brand|brands|branded)\b", re.I)
+_LISTED_WITH = re.compile(r"^(?:\s*,?\s*(?:inc|corp|corporation|co|company|ltd|llc)\.?)?"
+                          r"\s*,?\s*(?:and\s+|or\s+|&\s+)?(?:the\s+)?$", re.I)
+_FORMAL = re.compile(r"([A-Z][\w&'’.-]*)\s*,?\s+(?:Inc|Incorporated|Corp|Corporation|Co|"
+                     r"Company|Ltd|Limited|LLC|L\.P|plc|N\.V|S\.A|AG|SE|Holdings)\b")
+_PLAIN_WORD = re.compile(r"[A-Za-z][A-Za-z'’\-]*")
 _DEFINED = re.compile(r"\(\s*(?:the\s+)?[\"“”']\s*([A-Z][A-Za-z0-9&.'’\- ]{0,30}?)\s*[\"“”']\s*\)"
                       r"|\(\s*([A-Z][A-Z0-9&]{1,7})\s*\)")
 _FILLER = re.compile(r"^(?:[\s,]|\b(?:inc|incorporated|corp|corporation|co|company|ltd|limited|"
@@ -310,6 +354,26 @@ def _capital(word: str) -> bool:
     return word == "&" or word[0].isupper() or word[0].isdigit()
 
 
+def _within(sentence: str, words, i: int, j: int) -> bool:
+    """Whether words i to j are part of a longer name: after a capitalised word that
+    doesn't open a phrase ("National Grid", "U.S. Regions"), or, for one word, before
+    one that doesn't name a part of the company ("Coca-Cola European Partners", but
+    "Verizon Wireless")."""
+    if i > 0:
+        before, gap = words[i - 1][2], sentence[words[i - 1][1] : words[i][0]]
+        runs_on = gap.isspace() or (gap.strip() == "." and ("." in before or len(before) <= 2))
+        if (runs_on and len(gap) <= 2 and before[0].isupper()
+                and before.lower() not in _OPENERS and before.lower() not in _LINKING):
+            return True
+    if i == j and j + 1 < len(words):
+        after, gap = words[j + 1][2], sentence[words[j][1] : words[j + 1][0]]
+        if (gap.isspace() and len(gap) <= 2 and after[0].isupper()
+                and _key(after) not in _LEGAL_WORDS and after.lower() not in _LINKING
+                and _key(after) not in _DIVISIONS):
+            return True
+    return False
+
+
 def _forms(name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """A name as filed ("WAL MART STORES INC /DE/") as a report would write it: short
     (wal mart stores) and with only the legal ending gone."""
@@ -331,6 +395,21 @@ class Directory:
     keys: dict[str, set[tuple[int, str]]]  # a name run together -> (cik, "name" or "first")
     spans: dict[int, tuple[pd.Timestamp | None, pd.Timestamp | None]]  # listed from, until
     tickers: dict[int, str]
+    single: set[str]  # the names that are one word
+    wordy: set[str] = frozenset()  # those that are ordinary words too (judge_words)
+
+    def judge_words(self, texts) -> set[str]:
+        """Which one-word names are also ordinary words: written small in more than
+        WORDY of their places in `texts` (descriptions of the business, as written)."""
+        small, large = Counter(), Counter()
+        for text in texts:
+            for word in _PLAIN_WORD.findall(text or ""):
+                key = _key(word)
+                if key in self.single:
+                    (small if word[0].islower() else large)[key] += 1
+        self.wordy = {k for k in self.single if small[k] + large[k] >= MIN_SEEN
+                      and small[k] > WORDY * (small[k] + large[k])}
+        return self.wordy
 
     def listed(self, cik: int, filed: pd.Timestamp) -> bool:
         first, last = self.spans.get(cik, (None, None))
@@ -357,12 +436,17 @@ class Directory:
         return None
 
     def find(self, sentence: str, filed: pd.Timestamp, own=frozenset(),
-             local: dict[str, int] | None = None) -> list[tuple[int, int, int]]:
+             local: dict[str, int] | None = None, formal=frozenset()
+             ) -> list[tuple[int, int, int]]:
         """The companies a sentence names, in order: (start, end, cik). The longest name
-        that fits wins ("Home Depot", not "Home"). Not the report's own company, nor
-        one named as bought or merged ("the acquisition of Xilinx")."""
+        that fits wins ("Home Depot", not "Home"), and a name inside a longer one
+        doesn't count ("National Grid"). Not the report's own company, one named as
+        bought or merged ("the acquisition of Xilinx"), nor one whose products are
+        sold ("sales of Microsoft products"). A one-word name that is also an ordinary
+        word counts where `formal` holds it (the report writes it out with its legal
+        ending somewhere) or where it is listed beside another company."""
         words = [(m.start(), m.end(), m.group()) for m in _TEXT_WORD.finditer(sentence)]
-        out, i = [], 0
+        hits, i = [], 0
         while i < len(words):
             start, _, first = words[i]
             if not _capital(first) or first.lower() in _LINKING:
@@ -387,26 +471,41 @@ class Directory:
                         continue  # one short word counts only written as capitals: "HP"
                     cik = self.owner(key, filed, local)
                     if cik is not None:
-                        hit = (j, cik)
+                        ordinary = (i == j and key in self.wordy and key not in formal
+                                    and not (local and key in local))
+                        hit = (j, cik, ordinary)
                         break
                 if hit:
                     break
             if hit is None:
                 i += 1
                 continue
-            j, cik = hit
-            if cik not in own and not _TAKEN_OVER.search(sentence[max(0, start - 60) : start]):
-                out.append((start, words[j][1], cik))
+            j, cik, ordinary = hit
+            end = words[j][1]
+            if not (cik in own or _within(sentence, words, i, j)
+                    or _TAKEN_OVER.search(sentence[max(0, start - 100) : start])
+                    or _SUPPLIED.search(sentence[max(0, start - 100) : start])
+                    or _BRANDED.match(sentence[end : end + 12])):
+                hits.append((start, end, cik, ordinary))
             i = j + 1
+        out = []
+        for k, (start, end, cik, ordinary) in enumerate(hits):
+            if ordinary and not any(
+                    0 <= n < len(hits) and not hits[n][3] and _LISTED_WITH.match(
+                        sentence[min(hits[n][1], end) : max(hits[n][0], start)])
+                    for n in (k - 1, k + 1)):
+                continue
+            out.append((start, end, cik))
         return out
 
-    def defined(self, text: str, filed: pd.Timestamp, own=frozenset()) -> dict[str, int]:
+    def defined(self, text: str, filed: pd.Timestamp, own=frozenset(),
+                formal=frozenset()) -> dict[str, int]:
         """The short names a report gives companies: 'General Motors Company ("GM")'."""
         out = {}
         for m in _DEFINED.finditer(text):
             short = (m.group(1) or m.group(2)).strip()
             window = text[max(0, m.start() - 160) : m.start()]
-            found = self.find(window, filed)
+            found = self.find(window, filed, formal=formal)
             if not found:
                 continue
             _, end, cik = found[-1]
@@ -457,7 +556,12 @@ def make_directory(universe: pd.DataFrame, filed: pd.DataFrame, everyone: pd.Dat
         first = pd.Timestamp(row.first) if pd.notna(row.first) else None
         last = pd.Timestamp(row.last) if pd.notna(row.last) else None
         listed[int(row.cik)] = (first, last)
-    return Directory(keys, listed, dict(zip(universe["cik"], universe["ticker"])))
+    single = {k for k, owners in keys.items()
+              if any(kind == "first" for _, kind in owners)}
+    for _, name in names.itertuples(index=False):
+        single.update("".join(t) for t in _forms(str(name)) if len(t) == 1)
+    return Directory(keys, listed, dict(zip(universe["cik"], universe["ticker"])),
+                     single & set(keys))
 
 
 def directory(data, root: Path) -> Directory:
@@ -487,7 +591,13 @@ _THRESHOLD_BEFORE = re.compile(r"(?:more than|greater than|in excess of|exceed(?
 _THRESHOLD_AFTER = re.compile(r"^\s*(?:or\s+(?:more|greater|higher|above|over)\b|"
                               r"and\s+(?:above|over)\b|threshold)", re.I)
 _CHANGE_BEFORE = re.compile(r"\b(?:increase[sd]?|decrease[sd]?|grew|growth|grow|declined?|"
-                            r"rose|fell|rate|margins?)\b[^%\d]{0,20}$", re.I)
+                            r"rose|fell|rate|margins?)\b[^%]{0,30}$|\bfrom\s*$", re.I)
+_CHANGE_AFTER = re.compile(r"^\s*,?\s*(?:increase|decrease|growth|decline|reduction|rise|drop|"
+                           r"higher|lower)\b", re.I)
+# Between a company and a share: the share is of a group of customers, not the company's.
+_OTHERS = re.compile(r"\b(?:largest|top|biggest|major|significant|other)\s+(?:\w+\s+){0,2}"
+                     r"(?:customers|clients|distributors|tenants|retailers|wholesalers)\b|"
+                     r"\btotal of\b|\ball (?:of )?(?:our )?customers\b", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _EACH = re.compile(r"\beach\b", re.I)
 
@@ -497,10 +607,10 @@ def _groups(sentence: str) -> list[tuple[int, int, list[float]]]:
     values. Thresholds ("10% or more") and changes ("increased 8%") are left out."""
     groups: list[tuple[int, int, list[float]]] = []
     for m in _PERCENT.finditer(sentence):
-        before = sentence[max(0, m.start() - 30) : m.start()]
-        after = sentence[m.end() : m.end() + 20]
+        before = sentence[max(0, m.start() - 45) : m.start()]
+        after = sentence[m.end() : m.end() + 25]
         if (_THRESHOLD_BEFORE.search(before) or _THRESHOLD_AFTER.search(after)
-                or _CHANGE_BEFORE.search(before)):
+                or _CHANGE_BEFORE.search(before) or _CHANGE_AFTER.search(after)):
             continue
         value = float(m.group(1))
         if groups and _JOIN.match(sentence[groups[-1][1] : m.start()]):
@@ -526,7 +636,9 @@ def shares(sentence: str, found: list[tuple[int, int, int]]) -> dict[int, float 
     otherwise the share is theirs together, and none is given."""
     names: list[tuple[int, int, int]] = []
     for start, end, cik in found:
-        if names and names[-1][2] == cik:  # 'Walmart Inc. ("Walmart")' is one mention
+        between = sentence[names[-1][1] : start] if names else ""
+        if (names and names[-1][2] == cik and len(between) <= 40
+                and not _PERCENT.search(between)):  # 'Walmart Inc. ("Walmart")' is one
             names[-1] = (names[-1][0], end, cik)
         else:
             names.append((start, end, cik))
@@ -545,12 +657,16 @@ def shares(sentence: str, found: list[tuple[int, int, int]]) -> dict[int, float 
         if not own:
             continue
         start, _, values = own[0]
+        between = sentence[end:start]
+        if start - end > MAX_SHARE_GAP or _OTHERS.search(between):
+            run = []  # a share further off, or of a group of customers: not theirs
+            continue
         if len(run) == 1:
             give(cik, _latest(values, sentence))
         elif "respectively" in sentence.lower() and len(values) == len(run):
             for each, value in zip(run, values):
                 give(each, value)
-        elif _EACH.search(sentence[end:start]):
+        elif _EACH.search(between):
             for each in run:
                 give(each, _latest(values, sentence))
         run = []
@@ -577,11 +693,14 @@ def links_of(names: Directory, report: dict, own=frozenset()) -> list[dict]:
     filed, business and customers (its candidate sentences)."""
     filed = pd.Timestamp(report["filed"])
     sentences_ = list(report["customers"])
-    local = names.defined(report.get("business") or "", filed, own)
-    local.update(names.defined(" ".join(sentences_), filed, own))
+    business = report.get("business") or ""
+    joined = " ".join(sentences_)
+    formal = {_key(m.group(1)) for text in (business, joined) for m in _FORMAL.finditer(text)}
+    local = names.defined(business, filed, own, formal)
+    local.update(names.defined(joined, filed, own, formal))
     found: dict[int, list[dict]] = {}
     for sentence in sentences_:
-        named = names.find(sentence, filed, own, local)
+        named = names.find(sentence, filed, own, local, formal)
         if not named:
             continue
         for cik, share in shares(sentence, named).items():
@@ -598,6 +717,8 @@ def build(root: Path, data_dir: Path, data, progress=None) -> dict:
     if not files:
         raise ValueError("no report has been read for its customers yet: run `cg filings "
                          "customers --build` on the server, with the NAS mounted")
+    latest = index.reset_index().sort_values("filed").groupby("cik").tail(1)["accession"]
+    names.judge_words(business_texts(data_dir, latest).values())
     rows, reports = [], []
     for done, file in enumerate(files, start=1):
         part = pd.read_parquet(file, columns=["cik", "accession", "filed", "business",

@@ -39,6 +39,7 @@ def directory() -> customers.Directory:
         (1645590, "HPE", "HEWLETT PACKARD ENTERPRISE CO", [], "2015-11-02", None),
         (1090012, "DVN", "DEVON ENERGY CORP", [], "1988-09-29", None),
         (1000, "MAT", "MATTEL INC", [], "1980-01-01", None),
+        (1281761, "RF", "REGIONS FINANCIAL CORP", [], "2004-07-01", None),
     ]
     universe = pd.DataFrame([(c, t, n) for c, t, n, *_ in rows], columns=["cik", "ticker", "name"])
     filed = pd.DataFrame([(c, e) for c, _, _, earlier, *_ in rows for e in earlier],
@@ -149,6 +150,40 @@ def test_not_the_reports_own_company_nor_one_it_bought():
                  "total revenue.") == []
 
 
+def test_not_a_name_inside_a_longer_one_nor_one_whose_products_are_sold():
+    assert named("Sales to Coca-Cola European Partners accounted for 10% of net sales.") == []
+    assert named("The Coca-Cola Company accounted for 10% of net sales.") == ["KO"]
+    assert named("U.S. Regions accounted for 30% of revenue.") == []
+    assert named("Sales to Target Stores accounted for 9% of net sales.") == ["TGT"]
+    assert named("During 2024, sales of Apple and HP products accounted for approximately 18% "
+                 "and 11% of our consolidated net sales, respectively.") == []
+    assert named("Driven by strong sales in Costco and Target, our sales rose 6%.") == []
+    assert named("Net sales of our products to Walmart were 20% of net sales.") == ["WMT"]
+
+
+def test_a_name_that_is_also_a_word_needs_the_report_to_say_it_is_a_name():
+    names = directory()
+    texts = ["We target markets where the target customer is a regional bank. Target "
+             "stores sell our goods. Regions Financial is a lender in many regions."] * 3
+    assert names.judge_words(texts) >= {"target", "regions"}
+    assert "walmart" not in names.wordy
+
+    def found(sentence, formal=frozenset()):
+        return [names.tickers[c] for _, _, c in names.find(sentence, T("2026-02-15"),
+                                                           formal=formal)]
+
+    assert found("Target accounted for 9% of net sales.") == []
+    # Written out with its legal ending somewhere in the report, or listed with others.
+    assert found("Target accounted for 9% of net sales.", formal={"target"}) == ["TGT"]
+    assert found("Walmart, Target and Costco accounted for 40% of net sales.") == [
+        "WMT", "TGT", "COST"]
+    assert found("Regions accounted for 30% of revenue.") == []
+    report = {"filed": "2026-02-15", "business": "We sell to Target Corporation.",
+              "customers": ["Target accounted for 9% of net sales."]}
+    assert [names.tickers[r["customer_cik"]] for r in customers.links_of(names, report)] == [
+        "TGT"]
+
+
 def test_a_report_can_give_a_company_a_short_name_of_its_own():
     business = ('We supply seats to General Motors Company ("GM"), Ford and others. Our '
                 'contract with Walmart Inc. and its subsidiaries (“Wally”) runs to 2030.')
@@ -194,6 +229,17 @@ def test_a_report_can_give_a_company_a_short_name_of_its_own():
      "annual sales.", {"WMT": 12.1}),
     # A change is not a share.
     ("Sales to Walmart increased 8% and accounted for 26% of net sales.", {"WMT": 26.0}),
+    ("Sales to Costco rose by $9.8 million, or 18.4%, to $43.2 million, or 12% of net sales.",
+     {"COST": 12.0}),
+    ("Revenue from Walmart declined $9.8 million, or 18.4%, to $43.2 million.", {"WMT": None}),
+    ("Sales to Walmart grew $5 million, or 7%, decrease in margin aside.", {"WMT": None}),
+    # A share of a group of customers is not the company's.
+    ("In 2025, one customer, General Motors, accounted for more than 10% of our consolidated "
+     "revenues, and our five largest customers accounted for 80% of our consolidated revenues.",
+     {"GM": None}),
+    ("Our largest distributor, Walmart, accounted for approximately 15% of our revenue in 2022 "
+     "and our top eight distributors, including Walmart, accounted for a total of 34% of our "
+     "revenue in 2022.", {"WMT": 15.0}),
     # A company named twice running is one mention.
     ('Walmart Inc. and subsidiaries (“Walmart”), the Company’s second largest customer in 2025, '
      "accounted for approximately 13%, 14% and 15% of net sales in 2025, 2024 and 2023.",
