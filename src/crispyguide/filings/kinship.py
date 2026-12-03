@@ -184,14 +184,15 @@ def _opens(gaps: list[str], at: int) -> bool:
     return at == 0 or "\n" in gaps[at] or bool(_END.search(gaps[at]))
 
 
-def _written(words: list[str], lower: list[str], gaps: list[str], at: int,
-             size: int) -> str | None:
+def _written(words: list[str], lower: list[str], gaps: list[str], at: int, size: int,
+             small: set[str] | frozenset[str] = frozenset()) -> str | None:
     """How a name's words are written at one place. "name": as a name, standing alone
     ("capitals" if wholly in capitals). "formal": with a legal ending after ("Root,
     Inc."). "leading": at the head of a longer name ("Vertex Pharmaceuticals",
     "JPMorgan Chase Bank"). "word": as ordinary words, or after another name's word
     ("First Bancorp"). None where it can't be told: a line of capitals, or one word
-    opening a sentence."""
+    opening a sentence. `small` holds the words the report somewhere writes small: one
+    of those opening a sentence before the name ("While Apple") is no part of it."""
     end = at + size
     if any(len(gaps[k]) > 2 for k in range(at + 1, end)):
         return None  # the words are there, but not together
@@ -207,9 +208,12 @@ def _written(words: list[str], lower: list[str], gaps: list[str], at: int,
     before = at - 1
     if before >= 1 and lower[before] == "s" and gaps[before] in ("'", "\u2019"):
         before -= 1  # "People's Bancorp": the word before is People
+    elif (before >= 1 and not _lettered(words[before]) and words[before] != "&"
+          and _runs_on(words, gaps, before)):
+        before -= 1  # "Centre 1 Bancorp"
     if (at > 0 and _runs_on(words, gaps, at) and lower[before] not in _LINKS
             and _lettered(words[before]) and _capital(words[before])
-            and not _opens(gaps, before)):
+            and not (_opens(gaps, before) and lower[before] in small)):
         return "word"
     if end < len(words):
         after = words[end]
@@ -263,6 +267,7 @@ def named(texts: list[str], names: dict[str, str],
     tallies, small, large = [], Counter(), Counter()
     for text in texts:
         words, lower, gaps = _split(text)
+        written_small = {w for w in words if w[0].islower()}
         tally: dict[tuple[str, ...], list[int]] = {}
         for at, word in enumerate(lower):
             if word in vocabulary and not _opens(gaps, at) and _lettered(word):
@@ -271,10 +276,12 @@ def named(texts: list[str], names: dict[str, str],
                 size = len(form)
                 if size > 1 and tuple(lower[at : at + size]) != form:
                     continue
-                kind = _written(words, lower, gaps, at, size)
+                kind = _written(words, lower, gaps, at, size, written_small)
                 if kind is not None:
                     tally.setdefault(form, [0] * len(_KINDS))[_KINDS[kind]] += 1
         tallies.append(tally)
+    # The words of each report's own company's name: there, "Bancorp" is itself.
+    mine = [{w for form in forms.get(t, ()) for w in form} for t in tickers]
     # How each company writes its own name: "Snap" is not SNAP, but NVIDIA is Nvidia.
     mixed = {}
     for row, tally in enumerate(tallies):
@@ -300,7 +307,7 @@ def named(texts: list[str], names: dict[str, str],
     seen, proper = Counter(), Counter()
     for row, tally in enumerate(tallies):
         for form, counts in tally.items():
-            if tickers[row] not in owners[form]:
+            if tickers[row] not in owners[form] and not (len(form) == 1 and form[0] in mine[row]):
                 seen[form] += sum(counts)
                 proper[form] += count(form, counts) + (
                     counts[_KINDS["leading"]] if len(form) == 1 else 0)
@@ -328,10 +335,9 @@ def named(texts: list[str], names: dict[str, str],
     nothing = [0] * len(_KINDS)
     rows = []
     for row, tally in enumerate(tallies):
-        mine = {w for form in forms.get(tickers[row], ()) for w in form}
         for ticker in {t for form in tally for t in owners[form]} - {tickers[row]}:
             form, how = chosen.get(ticker, ((), ""))
-            if not form:
+            if not form or (len(form) == 1 and form[0] in mine[row]):
                 continue
             counts = tally.get(form, nothing)
             if how == "formal":
@@ -344,10 +350,10 @@ def named(texts: list[str], names: dict[str, str],
                 times = count(form, counts) + fuller
                 sure = len(form) > 1 or fuller > 0 or counts[_KINDS["formal"]] > 0
                 # In a report that writes "Vertex Pharmaceuticals", "Vertex" alone is
-                # that company; in First Bancorp's own report, "Bancorp" is itself.
-                if not sure and (form[0] in mine or any(
+                # that company.
+                if not sure and any(
                         other in tally and count(other, tally[other])
-                        and ticker not in owners[other] for other in longer.get(form[0], ()))):
+                        and ticker not in owners[other] for other in longer.get(form[0], ())):
                     continue
             if times:
                 rows.append({"ticker": tickers[row], "names": ticker, "times": times,
@@ -518,13 +524,16 @@ def describe(held: Kinship, ticker: str) -> list[str]:
     if (~names["sure"]).any():
         lines.append("By one word alone, which may mean something else: "
                      + listed(names[~names["sure"]], "names") + ".")
-    if by["sure"].any():
-        lines.append(f"It is named in {int(by['sure'].sum()):,} other companies' reports, "
-                     "most often by: " + listed(by[by["sure"]], "ticker") + ".")
-    if (~by["sure"]).any():
-        word = str((found["looked"] or {}).get("written", "")).title()
-        lines.append(f"{int((~by['sure']).sum()):,} more reports use the word \"{word}\" "
-                     "alone, which may mean something else: "
+    sure, loose = int(by["sure"].sum()), int((~by["sure"]).sum())
+    if sure:
+        lines.append(f"It is named in {sure:,} other "
+                     + ("company's report" if sure == 1 else "companies' reports")
+                     + ", most often by: " + listed(by[by["sure"]], "ticker") + ".")
+    if loose:
+        word = str((found["looked"] or {}).get("written", ""))
+        word = word.upper() if "&" in word else word.title()
+        lines.append(f"{loose:,} more " + ("report uses" if loose == 1 else "reports use")
+                     + f" the word \"{word}\" alone, which may mean something else: "
                      + listed(by[~by["sure"]], "ticker") + ".")
     how = (found["looked"] or {}).get("how")
     if how == "formal":

@@ -53,7 +53,8 @@ def written(text: str, name: str) -> list[str | None]:
     """How each appearance of a name's words in a text is written."""
     words, lower, gaps = kinship._split(text)
     form = tuple(name.lower().split())
-    return [kinship._written(words, lower, gaps, at, len(form))
+    small = {w for w in words if w[0].islower()}
+    return [kinship._written(words, lower, gaps, at, len(form), small)
             for at in range(len(words)) if tuple(lower[at : at + len(form)]) == form]
 
 
@@ -68,9 +69,13 @@ def test_a_name_counts_where_it_is_written_as_one():
         "word", "word"]
     assert written("We left U.S. Bancorp for The Bancorp last year.", "bancorp") == [
         "word", "name"]
+    # A sentence's first word is part of the name unless the report also writes it small.
+    assert written("Avidia Bancorp, Inc. is separate. Centre 1 Bancorp, Inc. merged.",
+                   "bancorp") == ["word", "word"]
+    assert written("While Apple grows, we wait a while.", "apple") == ["name"]
     assert written("We compete with Vertex Pharmaceuticals here.", "vertex") == ["leading"]
-    assert written("Our Principal Financial Officer signed.", "principal financial") == [
-        "leading"]
+    assert written("Our Principal Financial Officer signed our report.",
+                   "principal financial") == ["leading"]
     assert written("Lenders include JPMorgan Chase Bank, N.A.", "jpmorgan chase") == ["leading"]
     # Small words inside a name stay small; the name's own words don't.
     assert written("Bank of America lends. A bank of america does not.", "bank of america") == [
@@ -92,7 +97,7 @@ NAMES = {
     "VERX": "VERTEX INC", "VRTX": "VERTEX PHARMACEUTICALS INC", "SNAP": "SNAP INC",
     "FBNC": "FIRST BANCORP", "TBBK": "BANCORP INC", "PYPL": "PAYPAL HOLDINGS INC",
     "WM": "WASTE MANAGEMENT INC", "PFG": "PRINCIPAL FINANCIAL GROUP INC", "APX": "APEX INC",
-    "AMC": "APEX MINING CORP",
+    "AMC": "APEX MINING CORP", "CUBI": "CUSTOMERS BANCORP INC",
 }
 REPORTS = {
     "AAA": "Our lenders are JPMorgan Chase Bank, N.A. and others. The Chevron doctrine was "
@@ -121,11 +126,12 @@ REPORTS = {
     "PFG": "Principal Financial Group manages money.",
     "APX": "Parts come from Apex daily.",
     "AMC": "We are Apex Mining. Investors call us Apex and we like it.",
+    "CUBI": "Customers Bancorp, Inc. is a bank for customers. The Bancorp, Inc. is not us.",
 }
 
 
 def test_another_companys_name_in_a_report_is_a_link(monkeypatch):
-    monkeypatch.setattr(kinship, "NAME_SHARE", 0.9)  # sixteen reports, not four thousand
+    monkeypatch.setattr(kinship, "NAME_SHARE", 0.9)  # seventeen reports, not four thousand
     tickers = list(REPORTS)
     found, looked = kinship.named(list(REPORTS.values()), NAMES, tickers)
     links = {(r.ticker, r.names): (r.times, r.sure) for r in found.itertuples()}
@@ -141,10 +147,12 @@ def test_another_companys_name_in_a_report_is_a_link(monkeypatch):
         # Its own longer name is the company too.
         ("AAA", "PYPL"): (1, False), ("BBB", "PYPL"): (1, True),
         ("BBB", "PFG"): (1, True), ("BBB", "TBBK"): (1, True), ("CCC", "APX"): (1, False),
+        ("AAA", "CUBI"): (1, True),
     }
     # Not named: Vertex Inc where the report writes "Vertex Pharmaceuticals"; Snap by
-    # "SNAP"; The Bancorp by "Customers Bancorp" or "People's Bancorp, Inc."; Apex Inc
-    # by Apex Mining calling itself Apex; the Principal Financial Officer.
+    # "SNAP"; The Bancorp by "Customers Bancorp" or "People's Bancorp, Inc.", nor by
+    # anything in the report of a company with Bancorp in its own name; Apex Inc by
+    # Apex Mining calling itself Apex; the Principal Financial Officer.
     assert how.loc["ROOT", "how"] == how.loc["WM", "how"] == how.loc["TBBK", "how"] == "formal"
     assert how.loc["SNAP", "how"] == "formal" and how.loc["VERX", "how"] == "name"
     assert how.loc["PFG", "written"] == "principal financial group"
@@ -157,7 +165,7 @@ def test_another_companys_name_in_a_report_is_a_link(monkeypatch):
     # A name in a great many reports is everyone's, not a link.
     monkeypatch.setattr(kinship, "NAME_SHARE", 0.1)
     fewer, looked = kinship.named(list(REPORTS.values()), NAMES, tickers)
-    assert set(fewer["names"]) == {"ROOT", "WM", "VRTX", "PFG", "TBBK", "APX"}
+    assert set(fewer["names"]) == {"ROOT", "WM", "VRTX", "PFG", "TBBK", "APX", "CUBI"}
     assert set(looked[looked["how"] == "everywhere"]["ticker"]) == {"JPM", "CHEV", "PYPL"}
 
 
@@ -178,8 +186,8 @@ def test_sure_links_come_first_and_one_word_links_are_told_apart():
     found = kinship.one(held, "chev")
     assert found["named_by"]["ticker"].tolist() == ["BBB", "AAA"]  # the sure one first
     lines = " ".join(kinship.describe(held, "CHEV"))
-    assert "It is named in 1 other companies' reports, most often by: BBB (2)." in lines
-    assert '1 more reports use the word "Chevron" alone' in lines and "AAA (5)" in lines
+    assert "It is named in 1 other company's report, most often by: BBB (2)." in lines
+    assert '1 more report uses the word "Chevron" alone' in lines and "AAA (5)" in lines
     assert "Its report names: AAA (1)." in lines
     lines = " ".join(kinship.describe(held, "AAA"))
     assert "By one word alone, which may mean something else: CHEV (5)." in lines
