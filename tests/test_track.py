@@ -194,3 +194,19 @@ def test_the_track_record_tab_shows_recorded_months(tmp_path, monkeypatch):
     specs = [json.loads(c.proto.spec) for c in at.get("vega_lite_chart")]
     assert any("Value of $1" in json.dumps(s) for s in specs)
     assert any(e.label.startswith("stock-factors") for e in at.expander)
+
+    # More tracks than colours: the chart shows as many as there are colours, chosen.
+    from crispyguide.web import charts
+
+    monkeypatch.setattr(charts, "MAX_SERIES", 1)
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    assert not at.exception
+    picker = at.multiselect(key="track.shown")
+    assert picker.value == ["stock-factors"] and set(picker.options) == {
+        "stock-factors", "etf-rotation"}
+    picker.set_value(["etf-rotation"]).run()
+    assert not at.exception
+    specs = [json.dumps(json.loads(c.proto.spec)) for c in at.get("vega_lite_chart")]
+    chart = next(s for s in specs if "Value of $1" in s)
+    assert "etf-rotation" in chart and "stock-factors" not in chart

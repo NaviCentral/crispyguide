@@ -72,16 +72,22 @@ def track_tab(settings, data: Dataset, strategy) -> None:
     st.dataframe(summary, hide_index=True, column_config=SUMMARY_COLUMNS,
                  column_order=list(SUMMARY_COLUMNS))
 
-    if curves:
+    shown = list(curves)
+    if len(shown) > charts.MAX_SERIES:  # no more lines than there are colours to tell apart
+        shown = st.multiselect(f"Tracks on the chart (up to {charts.MAX_SERIES})", shown,
+                               default=shown[: charts.MAX_SERIES],
+                               max_selections=charts.MAX_SERIES, key="track.shown")
+    if shown:
+        chosen = {name: curves[name] for name in shown}
         long = pd.concat(
             [pd.DataFrame({"date": rec.daily.index, "series": name,
                            "value": (1 + rec.daily["strategy"]).cumprod().to_numpy()})
-             for name, rec in curves.items()]
+             for name, rec in chosen.items()]
             + [pd.DataFrame({"date": rec.daily.index, "series": BENCHMARK,
                              "value": (1 + rec.daily["benchmark"]).cumprod().to_numpy()})
-               for rec in [max(curves.values(), key=lambda r: len(r.daily))]],
+               for rec in [max(chosen.values(), key=lambda r: len(r.daily))]],
             ignore_index=True)
-        colors = {name: charts.series_color(i) for i, name in enumerate(curves)}
+        colors = {name: charts.series_color(i) for i, name in enumerate(chosen)}
         colors[BENCHMARK] = charts.reference_color()
         st.altair_chart(charts.lines(long, colors, "Value of $1", "$.2f"), width="stretch")
 
