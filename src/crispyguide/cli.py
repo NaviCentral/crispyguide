@@ -185,6 +185,21 @@ def cmd_schedule(settings, args) -> int:
             schedule.run(settings)
         except Exception:
             log.exception("scheduled questions crashed; they stay due for tomorrow")
+        # Once a month, last because it takes hours: the annual reports, start to finish.
+        try:
+            from .filings import refresh
+
+            if refresh.due(settings.data_dir):
+                log.info("the monthly filings refresh is due: running it (log in %s)",
+                         settings.data_dir / "filings" / "refresh.log")
+                code = refresh.in_subprocess(settings)
+                if code:
+                    log.error("the filings refresh stopped (exit %s): %s; it will be tried "
+                              "again tomorrow", code, refresh.describe(settings.data_dir))
+                else:
+                    log.info("the filings refresh finished")
+        except Exception:
+            log.exception("the filings refresh couldn't be run; it will be tried tomorrow")
 
 
 def cmd_serve_lake(settings, args) -> int:
@@ -655,12 +670,27 @@ def _filings_trends(settings, args) -> int:
     if args.action == "themes" and args.build:
         built = trends.build_themes(data_dir)
         print(f"{built['themes']} themes from {built['passages']:,} newly said passages")
+    if args.action == "themes" and args.name:
+        from .filings import titles
+
+        def told(n, total, spent):
+            print(f"  {n} of {total} themes asked about, ${spent:.2f} so far", flush=True)
+
+        named = titles.name(data_dir, progress=told)
+        print(f"named by {named['model']}: {named['asked']} asked about for "
+              f"${named['spent_usd']:.2f}, {named['kept']} kept their earlier names, "
+              f"{named['unnamed']} keep their words")
+        for line in named["problems"][:10]:
+            print("  " + line)
     held = trends.themes(data_dir)
     latest = held.meta["latest"]
     if args.action == "theme":
         one = trends.theme(held, args.number, known["sector"])
         row = one["row"]
-        print(f"Theme {row['theme']}: {row['name']}")
+        print(f"Theme {row['theme']}: {trends.label(row)}")
+        if row.get("summary"):
+            print(textwrap.fill(row["summary"], 96))
+            print(f"(named by Claude from its passages; its distinctive words: {row['name']})")
         print(f"{row['companies']:,} companies added to it in {latest}: {row['share']:.1%} of "
               f"those whose report could be compared, against {row['usual']:.1%} on average "
               f"over the {trends.USUAL_YEARS} years before. Its peak was {row['peak']:.1%} in "
@@ -685,7 +715,10 @@ def _filings_trends(settings, args) -> int:
           "  what its passages are about")
     for r in ranked.itertuples():
         print(f"{r.theme:>5}{r.share:>8.1%}{r.usual:>8.1%}{r.last_year:>11.1%}"
-              f"{r.companies:>11,}{r.peak_year:>7}  {r.name}")
+              f"{r.companies:>11,}{r.peak_year:>7}  {trends.label(r)}")
+    if ranked["title"].isna().all():
+        print("\nThe themes are named by their distinctive words: `cg filings themes --name` "
+              "has Claude name them (this costs money).")
     print("\n`cg filings theme N` shows one: its years, typical passages and who raised it "
           "first.")
     return 0
@@ -699,6 +732,12 @@ def cmd_filings(settings, args) -> int:
 
     if args.action in ("phrase", "themes", "theme", "kinship"):
         return _filings_trends(settings, args)
+    if args.action == "refresh":
+        from .filings import refresh
+
+        refresh.run(settings, say=lambda line: print(line, flush=True))
+        print("the annual reports are up to date")
+        return 0
     root = corpus.folder(settings)
     if args.action == "index":
         from .filings import trends
@@ -745,6 +784,14 @@ def cmd_filings(settings, args) -> int:
         except ValueError as exc:
             print(f"measured: {exc}")
         print("SEC contact (CG_SEC_CONTACT): " + ("set" if settings.sec_contact else "not set"))
+        from .filings import refresh, titles
+
+        print(refresh.describe(settings.data_dir))
+        named = titles.status(settings.data_dir)
+        if named:
+            print(f"theme titles: {named['asked'] + named['kept']} of "
+                  f"{named['asked'] + named['kept'] + named['unnamed']} themes titled, by "
+                  f"{named['model']}; the last naming cost ${named['spent_usd']:.2f}")
         return 0
     data = Dataset(settings.lake)
     if args.action == "fetch":
@@ -1548,6 +1595,8 @@ def main(argv: list[str] | None = None) -> int:
                                          "phrase and themes")
     a.add_argument("--workers", type=int)
     a.add_argument("--force", action="store_true", help="rebuild even if nothing is new")
+    actions.add_parser("refresh", help="everything, start to finish: fetch, embed, measure, "
+                       "index, themes, names, kinship (the scheduler does this monthly)")
     a = actions.add_parser("phrase", help="how many companies' reports use a phrase, by year "
                                           "and sector, and who took it up or dropped it")
     a.add_argument("text", help='in quotes, such as "supply chain"; tariff* finds tariffs too')
@@ -1556,6 +1605,9 @@ def main(argv: list[str] | None = None) -> int:
     a = actions.add_parser("themes", help="newly written risks grouped by meaning: which are "
                                           "spreading")
     a.add_argument("--build", action="store_true", help="group the passages afresh first")
+    a.add_argument("--name", action="store_true",
+                   help="have Claude title the themes not named before (needs "
+                        "ANTHROPIC_API_KEY; costs money, up to CG_THEME_BUDGET_USD a run)")
     a.add_argument("--fading", action="store_true", help="the ones falling away instead")
     a.add_argument("--top", type=int, default=25, help="how many to list (default 25)")
     a = actions.add_parser("theme", help="one theme: its years, typical passages, first movers")

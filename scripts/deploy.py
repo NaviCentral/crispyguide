@@ -36,7 +36,7 @@ HARUHI = " && ".join(
         "cd crispyguide",
         "{ [ -x .venv/bin/python ] || /opt/homebrew/bin/python3.13 -m venv .venv; }",
         ".venv/bin/python -m pip install -q --upgrade pip",
-        ".venv/bin/python -m pip install -q -e '.[research,webull,ask,ml]'",
+        ".venv/bin/python -m pip install -q -e '.[research,webull,ask,ml,filings]'",
         "if [ -f /Library/LaunchDaemons/com.crispyguide.web.plist ]; then "
         + " && ".join(
             f"sudo -n /bin/launchctl kickstart -k system/com.crispyguide.{s}" for s in SERVICES

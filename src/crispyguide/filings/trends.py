@@ -63,6 +63,8 @@ TERMS = 6  # words and pairs of words in a theme's name
 MIN_COMPANIES = 25  # companies adding to a theme in the latest year for it to be ranked
 USUAL_YEARS = 5  # years before the latest that "usual" is the average of
 EXAMPLES = 3
+NAMING = (8, 4)  # passages kept for naming a theme: nearest its centre, and in the latest year
+NAMING_CHARS = 800
 SECTIONS = {"risk": "risk factors", "mdna": "management's discussion", "either": "either"}
 MAX_PHRASE = 80
 _WORD = re.compile(r"[a-z][a-z'&-]*[a-z]|[a-z]")
@@ -554,7 +556,7 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
              .reset_index())
     years["share"] = years["companies"] / years["year"].map(total)
     latest = int(passages["year"].max())
-    samples, examples = {}, {}
+    samples, examples, naming = {}, {}, {}
     for theme, part in passages.groupby("theme"):
         nearest = part.sort_values("close", ascending=False)
         samples[theme] = nearest["text"].head(SAMPLE).tolist()
@@ -563,6 +565,13 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
             shown = nearest.drop_duplicates("cik").head(EXAMPLES)
         examples[theme] = [{"ticker": r.ticker, "filed": str(r.filed.date()), "text": r.text}
                            for r in shown.itertuples()]
+        # What a name is given from (titles.py): the most typical passages, one a
+        # company, and the most typical of the latest year.
+        overall = nearest.drop_duplicates("cik").head(NAMING[0])
+        recent = nearest[(nearest["year"] == latest) & ~nearest["cik"].isin(overall["cik"])]
+        chosen = pd.concat([overall, recent.drop_duplicates("cik").head(NAMING[1])])
+        naming[theme] = [{"year": int(r.year), "text": r.text[:NAMING_CHARS]}
+                         for r in chosen.itertuples()]
     names = name_themes(samples)
     wide = years.pivot(index="theme", columns="year", values="share").fillna(0.0)
     count = years.pivot(index="theme", columns="year", values="companies").fillna(0)
@@ -577,7 +586,7 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
             "companies": int(count.loc[theme].get(latest, 0)), "share": now, "usual": usual,
             "last_year": float(wide.loc[theme].get(latest - 1, 0.0)),
             "peak_year": int(wide.loc[theme].idxmax()), "peak": float(wide.loc[theme].max()),
-            "examples": json.dumps(examples[theme])})
+            "examples": json.dumps(examples[theme]), "sample": json.dumps(naming[theme])})
     table = pd.DataFrame(rows)
     members = (passages.sort_values("close", ascending=False)
                .drop_duplicates(["theme", "cik", "year"])
@@ -589,16 +598,18 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
     _write(members, out / "members.parquet")
     np.save(out / "centres.npy", centres.astype(np.float32))
     np.save(out / "labels.npy", labels.astype(np.int16))
+    from uuid import uuid4
+
     built = {"themes": len(table), "passages": int(len(passages)), "latest": latest,
              "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "stamp": _need(data_dir)["stamp"], "seed": seed}
+             "id": uuid4().hex[:12], "stamp": _need(data_dir)["stamp"], "seed": seed}
     (out / "themes.json").write_text(json.dumps(built, indent=1))
     return built
 
 
 @dataclass
 class Themes:
-    table: pd.DataFrame  # one row per theme
+    table: pd.DataFrame  # one row per theme; title and summary are None until named
     years: pd.DataFrame  # theme, year, companies, share
     members: pd.DataFrame  # theme, cik, ticker, year, filed, close: one a company and year
     meta: dict
@@ -611,10 +622,25 @@ def themes(data_dir: Path) -> Themes:
     except (OSError, ValueError):
         raise ValueError("the reports' themes haven't been worked out yet: run `cg filings "
                          "themes --build` on the server") from None
+    from . import titles
+
     members = pd.read_parquet(out / "members.parquet")
     members["filed"] = pd.to_datetime(members["filed"])
-    return Themes(pd.read_parquet(out / "themes.parquet"), pd.read_parquet(out / "years.parquet"),
-                  members, held)
+    table = pd.read_parquet(out / "themes.parquet")
+    named = titles.load(data_dir, held.get("id") or held["built_at"])
+    if named is not None:
+        table = table.merge(named[["theme", "title", "summary"]], on="theme", how="left")
+    else:
+        table = table.assign(title=None, summary=None)
+    table["title"] = table["title"].astype(object).where(table["title"].notna(), None)
+    return Themes(table, pd.read_parquet(out / "years.parquet"), members, held)
+
+
+def label(row) -> str:
+    """A theme as it is shown: its title, or failing one, its distinctive words."""
+    title = row["title"] if isinstance(row, dict) else getattr(row, "title", None)
+    words = row["name"] if isinstance(row, dict) else getattr(row, "name")
+    return title if isinstance(title, str) and title else words
 
 
 def spreading(held: Themes, fading: bool = False) -> pd.DataFrame:

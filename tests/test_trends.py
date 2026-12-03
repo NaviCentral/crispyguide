@@ -291,7 +291,7 @@ def test_ask_reads_what_reports_say(made, monkeypatch):
     out = box.run("report_themes", {})
     assert not out.is_error and "Spreading most:" in out.text and "tariff duty" in out.text
     ranked = out.tables[0][1]  # each table comes with its title
-    number = int(ranked.loc[ranked["name"].str.contains("tariff"), "theme"].iloc[0])
+    number = int(ranked.loc[ranked["words"].str.contains("tariff"), "theme"].iloc[0])
     out = box.run("report_themes", {"theme": number})
     assert "4 companies added to it in 2023: 40.0%" in out.text and len(out.tables) == 2
     assert "Falling away most:" in box.run("report_themes", {"fading": True}).text

@@ -206,7 +206,8 @@ DEFINITIONS = [
     {
         "name": "report_themes",
         "description": "Risks companies have newly written into their annual reports, "
-                       "grouped by meaning into themes named by their distinctive words. "
+                       "grouped by meaning into themes, each titled by Claude from its "
+                       "passages (or, where not titled, named by its distinctive words). "
                        "Without a theme: the themes ranked by how far the share of "
                        "companies adding to them this year stands above the average of the "
                        "five years before (or, with fading, below). With a theme's number: "
@@ -589,8 +590,9 @@ class Toolbox:
         latest = held.meta["latest"]
         if theme is None:
             ranked = trends.spreading(held, fading=bool(fading)).head(40)
-            ranked = ranked[["theme", "name", "share", "usual", "last_year", "companies",
-                             "peak_year"]]
+            ranked = ranked.rename(columns={"name": "words"})[
+                ["theme", "title", "words", "share", "usual", "last_year", "companies",
+                 "peak_year"]]
             note = (f"{held.meta['themes']} themes from {held.meta['passages']:,} risk "
                     "passages that had no match in the same company's report of the year "
                     f"before. share: companies adding to the theme in {latest}, of those "
@@ -603,7 +605,10 @@ class Toolbox:
         row = one["row"]
         early = one["early"].assign(name=lambda f: f["ticker"].map(known["name"]))
         text = "\n".join([
-            f"Theme {row['theme']}: {row['name']}. {row['companies']} companies added to it "
+            f"Theme {row['theme']}: {trends.label(row)}"
+            + (f" ({row['summary']} Its distinctive words: {row['name']}.)"
+               if row.get("summary") else "")
+            + f". {row['companies']} companies added to it "
             f"in {latest}: {row['share']:.1%} of those compared, against {row['usual']:.1%} "
             f"usually. Peak: {row['peak']:.1%} in {row['peak_year']}.",
             "By filing year:", _csv(one["years"]),

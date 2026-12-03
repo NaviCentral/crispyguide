@@ -186,28 +186,38 @@ def _themes_view(data_dir: Path, known: pd.DataFrame, key: str) -> None:
         f"({held.meta['passages']:,} of them) is sorted by meaning into {held.meta['themes']} "
         f"themes, each named by the words that set it apart. A theme's share is the companies "
         f"adding to it in {latest}, of those whose report could be compared; \"usual\" is "
-        f"the average of the {trends.USUAL_YEARS} years before. The names are the "
-        "computer's: read the passages before trusting one.")
+        f"the average of the {trends.USUAL_YEARS} years before. "
+        + ("Each is titled by Claude from its most typical passages, beside the words that "
+           "set it apart; a theme the computer grouped may hold more than one subject, so "
+           "read the passages before trusting a title."
+           if held.table["title"].notna().any() else
+           "The names are the computer's: read the passages before trusting one."))
     fading = st.toggle("Show the ones falling away instead", key="reports.fading")
     ranked = trends.spreading(held, fading=fading)
+    ranked = ranked.assign(shown=[trends.label(r) for r in ranked.to_dict("records")])
+    titled = ranked["title"].notna().any()
     st.dataframe(
         ranked.head(60), hide_index=True, height=420,
-        column_order=["theme", "name", "share", "usual", "last_year", "companies",
-                      "peak_year"],
+        column_order=["theme", "shown", "share", "usual", "last_year", "companies",
+                      "peak_year", *(["name"] if titled else [])],
         column_config={
             "theme": st.column_config.NumberColumn("#", format="%d"),
-            "name": st.column_config.Column("What its passages are about", width="large"),
+            "shown": st.column_config.Column("What its passages are about", width="large"),
+            "name": st.column_config.Column("Its distinctive words", width="medium"),
             "share": _share(str(latest)), "usual": _share("Usual"),
             "last_year": _share(str(latest - 1)), "companies": "Companies",
             "peak_year": st.column_config.NumberColumn("Peak", format="%d")})
     if ranked.empty:
         return
     numbers = list(ranked["theme"])
-    names = dict(zip(ranked["theme"], ranked["name"]))
+    names = dict(zip(ranked["theme"], ranked["shown"]))
     number = st.selectbox("One theme", numbers, key="reports.theme",
                           format_func=lambda n: f"{n}: {names[n]}")
     one = trends.theme(held, int(number), known["sector"])
     row = one["row"]
+    if row.get("summary"):
+        st.markdown(f"*{row['summary']}*")
+        st.caption(f"Its distinctive words: {row['name']}")
     st.markdown(
         f"**{row['companies']:,} companies added to it in {latest}: {row['share']:.1%}, "
         f"against {row['usual']:.1%} usually.** Its peak was {row['peak']:.1%} in "

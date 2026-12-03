@@ -43,10 +43,8 @@ def encoder(model: str = MODEL, device: str | None = None, batch: int = 256):
     except ImportError:
         raise ValueError("sentence-transformers isn't installed; install crispyguide with the "
                          "filings extra") from None
-    if device is None:  # the graphics card if there is one; otherwise the processor
-        import torch
-
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+    # With no device named, sentence-transformers takes the graphics card if there is
+    # one (CUDA on the worker, Metal on the Mac), and otherwise the processor.
     loaded = SentenceTransformer(model, device=device)
 
     def encode(passages: list[str]) -> np.ndarray:
@@ -65,11 +63,14 @@ def _vectors(root: Path, cik: int, accession: str, encode) -> tuple[np.ndarray, 
     passages = text.passages(corpus.parts(root, cik, accession)["risk"])[:MAX_PASSAGES]
     lengths = np.array([len(p.split()) for p in passages], dtype=np.int32)
     vectors = encode(passages) if passages else np.zeros((0, 1), dtype=np.float32)
+    # Kept at half precision; used as kept, so a report measures the same the first
+    # time as every time after.
+    vectors = vectors.astype(np.float16)
     cached.parent.mkdir(parents=True, exist_ok=True)
     tmp = cached.with_suffix(".tmp.npz")
-    np.savez_compressed(tmp, vectors=vectors.astype(np.float16), lengths=lengths)
+    np.savez_compressed(tmp, vectors=vectors, lengths=lengths)
     os.replace(tmp, cached)
-    return vectors, lengths
+    return vectors.astype(np.float32), lengths
 
 
 def compare(now, before) -> dict[str, float]:
@@ -127,6 +128,12 @@ def run(root: Path, encode, progress=None) -> pd.DataFrame:
                          f"measures by meaning are left as they were. The first: {unread[0]}")
     table = pd.DataFrame(rows, columns=COLUMNS)
     table.attrs["unread"] = unread
+    # Unchanged, it isn't written again: the index takes a new file for a new corpus.
+    try:
+        if pd.read_parquet(root / "semantic.parquet").equals(table):
+            return table
+    except (OSError, ValueError):
+        pass
     tmp = root / "semantic.parquet.tmp"
     table.to_parquet(tmp, index=False)
     os.replace(tmp, root / "semantic.parquet")
