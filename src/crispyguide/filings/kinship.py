@@ -15,9 +15,9 @@ factors and management's discussion:
   A company whose name is mostly used as ordinary words ("Waste Management",
   "Root") counts only where it is written out with its legal ending ("Root, Inc.").
 
-Both come from the risk and discussion sections, not the description of the
-business, which is where most customers and competitors are named: these links are
-a sample, and the wording matches are not hand-checked.
+Who reads alike comes from the risk and discussion sections. Who names whom also
+reads the description of the business, where most customers and competitors are
+named, once customers.gather has kept it. The wording matches are not hand-checked.
 
 Kept under <data dir>/filings/kinship/.
 """
@@ -137,14 +137,20 @@ def alike(counts: list[Counter], peers: int = PEERS) -> tuple[np.ndarray, np.nda
     return near, close
 
 
-def originals(root: Path, reports: pd.DataFrame) -> list[str]:
+def originals(root: Path, reports: pd.DataFrame, data_dir: Path | None = None) -> list[str]:
     """Each report's risk factors and discussion as they were written, capitals and
-    all, from the corpus. A report that can't be read stops the building: an OSError."""
+    all, from the corpus, and its description of the business where that has been
+    kept under `data_dir` (customers.gather). A report that can't be read stops the
+    building: an OSError."""
     from concurrent.futures import ThreadPoolExecutor
+
+    from . import customers
+
+    business = customers.business_texts(data_dir, reports["accession"]) if data_dir else {}
 
     def read(row) -> str:
         parts = trends._read(root, int(row.cik), row.accession)
-        return parts["risk"] + "\n\n" + parts["mdna"]
+        return "\n\n".join([parts["risk"], parts["mdna"], business.get(row.accession, "")])
 
     with ThreadPoolExecutor(READERS) as pool:
         return list(pool.map(read, reports.itertuples()))
@@ -404,7 +410,7 @@ def build(root: Path, data_dir: Path, known: pd.DataFrame, progress=None) -> dic
     if progress:
         progress("readers-alike found")
     try:
-        texts = originals(root, reports)
+        texts = originals(root, reports, data_dir)
     except OSError as exc:
         raise ValueError(f"a report couldn't be read from the corpus at {root} "
                          f"({type(exc).__name__}: {str(exc)[:120]}): is the NAS "
@@ -419,11 +425,26 @@ def build(root: Path, data_dir: Path, known: pd.DataFrame, progress=None) -> dic
     trends._write(companies, out / "companies.parquet")
     trends._write(mentions, out / "mentions.parquet")
     trends._write(looked, out / "names.parquet")
+    from . import customers
+
     built = {"companies": len(companies), "mentions": len(mentions),
+             "with_business": len(customers.business_texts(data_dir, reports["accession"])),
              "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "stamp": trends._need(data_dir)["stamp"]}
+             "stamp": trends._need(data_dir)["stamp"], "business": customers.stamp(data_dir)}
     (out / "kinship.json").write_text(json.dumps(built, indent=1))
     return built
+
+
+def current(data_dir: Path) -> bool:
+    """Whether who names whom was worked out with the descriptions of the business
+    held now."""
+    from . import customers
+
+    try:
+        held = json.loads((folder(data_dir) / "kinship.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return held.get("business") == customers.stamp(data_dir)
 
 
 @dataclass

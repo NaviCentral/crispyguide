@@ -11,6 +11,9 @@
     themes    the newly said passages grouped by meaning (trends.build_themes)
     names     the themes titled by Claude (titles.name): only those not named before,
               so it costs little after the first month
+    customers each new report's description of the business and the sentences that
+              may name its large customers (customers.gather), and from those who
+              sells to whom (customers.build), into the lake
     kinship   who reads alike and who names whom (kinship.build)
 
 The scheduler runs it once a month, in a process of its own (`cg filings refresh`),
@@ -32,7 +35,7 @@ from pathlib import Path
 
 import pandas as pd
 
-STEPS = ("fetch", "embed", "measure", "index", "themes", "names", "kinship")
+STEPS = ("fetch", "embed", "measure", "index", "themes", "names", "customers", "kinship")
 TIMEOUT_HOURS = 12
 
 
@@ -121,7 +124,7 @@ def run(settings, say=print, sec=None, encoder=None, claude=None, today=None) ->
 
 def _run(settings, say, sec, encoder, claude, today) -> dict:
     from ..research.data import Dataset
-    from . import corpus, edgar, embed, kinship, titles, trends
+    from . import corpus, customers, edgar, embed, kinship, titles, trends
 
     data_dir = settings.data_dir
     record = last(data_dir)
@@ -183,8 +186,18 @@ def _run(settings, say, sec, encoder, claude, today) -> dict:
              f"kept their names, {named['unnamed']} keep their words"
              + (f"; {named['problems'][0]}" if named["problems"] else ""))
 
+        begin("customers")
+        gathered = customers.gather(root, data_dir)
+        if gathered["read"] or not customers.current(data_dir):
+            found = customers.build(root, data_dir, data)
+            done(f"{gathered['read']:,} reports read; {found['links']:,} customer links from "
+                 f"{found['naming']:,} reports")
+        else:
+            done(f"nothing new to read: {gathered['reports']:,} reports held")
+
         begin("kinship")
-        if built["rebuilt"] or _stamp(kinship.folder(data_dir) / "kinship.json") != stamp:
+        if (built["rebuilt"] or _stamp(kinship.folder(data_dir) / "kinship.json") != stamp
+                or not kinship.current(data_dir)):
             linked = kinship.build(root, data_dir, trends.companies(data))
             done(f"{linked['companies']:,} companies compared, {linked['mentions']:,} links "
                  "by name")

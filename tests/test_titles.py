@@ -13,7 +13,7 @@ from test_filings import CONTACT, hashing_encoder
 from test_trends import made  # noqa: F401  (the indexed corpus of ten companies)
 
 from crispyguide import cli, config
-from crispyguide.filings import corpus, edgar, kinship, refresh, titles, trends
+from crispyguide.filings import corpus, customers, edgar, kinship, refresh, titles, trends
 
 
 class FakeClaude:
@@ -143,6 +143,8 @@ def test_the_monthly_refresh_runs_every_step_and_records_it(tmp_path, monkeypatc
     assert trends.meta(tmp_path)["reports"] == 32
     assert trends.themes(tmp_path).table["title"].notna().all() and claude.calls
     assert kinship.load(tmp_path).meta["companies"] == 10
+    assert customers.load(tmp_path).meta["reports"] == 32
+    assert kinship.load(tmp_path).meta["with_business"] == 10
     assert not refresh.due(tmp_path, today="2023-03-20")
     assert refresh.due(tmp_path, today="2023-04-01")
     assert refresh.describe(tmp_path).startswith("monthly refresh: last finished 20")
@@ -154,6 +156,7 @@ def test_the_monthly_refresh_runs_every_step_and_records_it(tmp_path, monkeypatc
     summaries = {s["step"]: s["summary"] for s in again["steps"]}
     assert summaries["index"].startswith("nothing new to index")
     assert summaries["themes"] == summaries["kinship"] == "unchanged"
+    assert summaries["customers"] == "nothing new to read: 32 reports held"
     assert summaries["names"].startswith("0 asked of Claude") and len(claude.calls) == asked
 
     # One at a time: a run finding another under way stops; a lock left by a run that

@@ -82,8 +82,10 @@ def test_features_use_only_what_was_public_on_the_date(tmp_path):
     before = features.build(data, [signal])
     rewritten = build_lake(tmp_path / "rewritten", rewrite_after(synthetic_tables(), signal))
     after = features.build(rewritten, [signal])
-    # Every signal has values here, bar the one that needs three years of history.
-    shown = [name for name in features.FEATURES if name != "iss_shares_3y"]
+    # Every signal has values here, bar the one that needs three years of history and the
+    # customers' (no report here names one: test_customers.py).
+    shown = [name for name in features.FEATURES
+             if name != "iss_shares_3y" and name not in features.GROUPS["customers"]]
     assert len(before) > 20 and before[shown].notna().mean().min() > 0.5
     pd.testing.assert_frame_equal(before, after)
 

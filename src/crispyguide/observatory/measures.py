@@ -56,6 +56,7 @@ SECTIONS = {
     "Share issuance": features.GROUPS["issuance"],
     "Short interest": features.GROUPS["short"],
     "Red flags": features.GROUPS["flags"],
+    "Customers": features.GROUPS["customers"],
     "The model": tuple(SCORE),
 }
 

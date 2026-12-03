@@ -606,7 +606,8 @@ def _filings_trends(settings, args) -> int:
     from .research.data import Dataset
 
     data_dir = settings.data_dir
-    known = trends.companies(Dataset(settings.lake))
+    data = Dataset(settings.lake)
+    known = trends.companies(data)
 
     def named(rows, limit=30) -> str:
         shown = [f"{r.ticker} ({r.filed:%Y-%m-%d})" for r in rows.head(limit).itertuples()]
@@ -646,6 +647,15 @@ def _filings_trends(settings, args) -> int:
             for line in kinship.describe(held, args.ticker):
                 print(textwrap.fill(line, 96))
                 print()
+            try:
+                from .filings import customers
+
+                for line in customers.describe(customers.load(data_dir), args.ticker,
+                                               known["name"]):
+                    print(textwrap.fill(line, 96))
+                print()
+            except ValueError:
+                pass  # the customers haven't been worked out on this server
             found = kinship.one(held, args.ticker)
             print(f"{'reads most like':<46}{'sector':<24}{'alike':>8}")
             for r in found["peers"].itertuples():
@@ -667,6 +677,8 @@ def _filings_trends(settings, args) -> int:
                   f"{r.reports:>6,} reports" + (f"  (+{r.more:,})" if r.more else ""))
         print("\n`cg filings kinship TICKER` shows one company.")
         return 0
+    if args.action == "customers":
+        return _filings_customers(settings, args, data, known)
     if args.action == "themes" and args.build:
         built = trends.build_themes(data_dir, afresh=args.afresh)
         print(f"{built['themes']} themes from {built['passages']:,} newly said passages"
@@ -725,13 +737,66 @@ def _filings_trends(settings, args) -> int:
     return 0
 
 
+def _filings_customers(settings, args, data, known) -> int:
+    """Who sells to whom, from the customers annual reports name."""
+    import textwrap
+
+    import pandas as pd
+
+    from .filings import corpus, customers
+
+    data_dir = settings.data_dir
+    if args.build:
+        root = corpus.folder(settings)
+
+        def progress(n, total):
+            print(f"  {n} of {total} parts read", flush=True)
+
+        got = customers.gather(root, data_dir, args.workers, progress)
+        print(f"{got['read']:,} reports read now; {got['reports']:,} held in "
+              f"{customers.folder(data_dir)}")
+        built = customers.build(root, data_dir, data)
+        print(f"{built['links']:,} links from {built['naming']:,} of {built['reports']:,} "
+              f"reports: {built['suppliers']:,} companies naming {built['customers']:,} "
+              f"customers; {built['with_share']:,} with a share of revenue")
+    held = customers.load(data_dir)
+    names = known["name"]
+    if args.ticker:
+        for line in customers.describe(held, args.ticker, names):
+            print(textwrap.fill(line, 96, subsequent_indent="    "))
+        found = customers.one(held, args.ticker)
+        if len(found["customers"]):
+            print("\nAs the latest report puts it:")
+            for r in found["customers"].itertuples():
+                print(textwrap.fill(f"{r.customer}: {r.sentence[:600]}", 96,
+                                    initial_indent="  ", subsequent_indent="    "))
+        return 0
+    meta = held.meta
+    print(f"From {meta['reports']:,} annual reports: {meta['naming']:,} name a large customer "
+          f"the models could rank ({meta['links']:,} links, {meta['with_share']:,} with the "
+          "customer's share of revenue).")
+    print("\nNamed as a large customer in the most companies' latest reports:")
+    for r in customers.most_named(held, args.top).itertuples():
+        typical = (f", typically {r.median_share:g}% of their revenue"
+                   if pd.notna(r.median_share) else "")
+        print(f"  {r.customer:<7}{str(names.get(r.customer, ''))[:32]:<33}"
+              f"{r.suppliers:>4} companies{typical}")
+    print("\nThe most dependent: one customer's share of the company's revenue, in its latest "
+          "report:")
+    for r in customers.most_dependent(held, args.top).itertuples():
+        print(f"  {r.ticker:<7}{str(names.get(r.ticker, ''))[:32]:<33}{r.share:>5g}%  from "
+              f"{r.customer} ({str(names.get(r.customer, ''))[:30]})")
+    print("\n`cg filings customers TICKER` shows one company, with the sentences.")
+    return 0
+
+
 @_research_command
 def cmd_filings(settings, args) -> int:
     from .filings import changes as measures
     from .filings import corpus, edgar, study
     from .research.data import Dataset
 
-    if args.action in ("phrase", "themes", "theme", "kinship"):
+    if args.action in ("phrase", "themes", "theme", "kinship", "customers"):
         return _filings_trends(settings, args)
     if args.action == "refresh":
         from .filings import refresh
@@ -793,6 +858,14 @@ def cmd_filings(settings, args) -> int:
             print(f"theme titles: {named['asked'] + named['kept']} of "
                   f"{named['asked'] + named['kept'] + named['unnamed']} themes titled, by "
                   f"{named['model']}; the last naming cost ${named['spent_usd']:.2f}")
+        from .filings import customers
+
+        try:
+            meta = customers.load(settings.data_dir).meta
+            print(f"customers named: {meta['links']:,} links from {meta['naming']:,} of "
+                  f"{meta['reports']:,} reports, built {meta['built_at'][:16]}")
+        except ValueError as exc:
+            print(f"customers named: {exc}")
         return 0
     data = Dataset(settings.lake)
     if args.action == "fetch":
@@ -1622,6 +1695,14 @@ def main(argv: list[str] | None = None) -> int:
                                            "names whom")
     a.add_argument("ticker", nargs="?", help="one company; without it, the overview")
     a.add_argument("--build", action="store_true", help="work it out afresh from the index")
+    a.add_argument("--top", type=int, default=25, help="rows in each list (default 25)")
+    a = actions.add_parser("customers", help="who sells to whom: the large customers annual "
+                                             "reports name, and their shares of revenue")
+    a.add_argument("ticker", nargs="?", help="one company; without it, the overview")
+    a.add_argument("--build", action="store_true",
+                   help="on the server, with the NAS: read the reports not read before, then "
+                        "find the links again")
+    a.add_argument("--workers", type=int)
     a.add_argument("--top", type=int, default=25, help="rows in each list (default 25)")
     a = actions.add_parser("study", help="did the companies that changed most do worse?")
     a.add_argument("--measure", action="append", metavar="NAME",

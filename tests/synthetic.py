@@ -128,12 +128,13 @@ def synthetic_tables(fund_drift=0.0004):
                                       f"action=getcompany&CIK={1000 + k:010d}",
                         # Long listed, except S28, which listed on day 250.
                         "firstpricedate": DATES[NEWLY_LISTED[1]] if ticker == NEWLY_LISTED[0]
-                        else pd.Timestamp("2015-01-02")})
+                        else pd.Timestamp("2015-01-02"), "lastpricedate": dates[-1]})
     for ticker in funds["ticker"].unique():
         tickers.append({"table": "funds", "ticker": ticker, "name": f"Fund {ticker}",
                         "exchange": "NYSEARCA", "category": "ETF", "sector": None,
                         "industry": None, "isdelisted": "N",
-                        "firstpricedate": pd.Timestamp("2015-01-02")})
+                        "firstpricedate": pd.Timestamp("2015-01-02"),
+                        "lastpricedate": DATES[-1]})
     actions = pd.DataFrame([
         {"date": SPLIT[1], "action": "split", "ticker": SPLIT[0], "contraticker": None,
          "value": SPLIT[2]},

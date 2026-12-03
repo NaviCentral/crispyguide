@@ -90,7 +90,13 @@ FEATURES = {
     "flg_debt": "Had a debt come due early in the past year (item 2.04)",
     "flg_warnings": "How many warnings apply: the first four above, and risk factors "
                     "heavily rewritten in the latest annual report",
+    # Customers: the large customers the latest annual report names (filings/customers.py)
+    "cus_return_1m": "Return over the latest month of the large customers the latest annual "
+                     "report names, weighted by their shares of revenue",
+    "cus_share": "Share of revenue the large customers named in the latest annual report "
+                 "bring in, where the report gives it (0 to 1)",
 }
+ASSUMED_CUSTOMER_SHARE = 10.0  # percent: a customer named without a share brings in at least this
 # Each red-flag feature, and the column of flags.table() it comes from.
 FLAG_FEATURES = {
     "flg_auditor": "auditor_change", "flg_restated": "restatement",
@@ -105,7 +111,8 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
           "earnings": tuple(name for name in FEATURES if name.startswith("ern_")),
           "issuance": tuple(name for name in FEATURES if name.startswith("iss_")),
           "flags": tuple(name for name in FEATURES if name.startswith("flg_")),
-          "short": tuple(name for name in FEATURES if name.startswith("shi_"))}
+          "short": tuple(name for name in FEATURES if name.startswith("shi_")),
+          "customers": tuple(name for name in FEATURES if name.startswith("cus_"))}
 # Groups still on trial: built and tested in every training run, but not given to
 # the models that rank stocks until they have shown they help. The insider signals
 # are here because, over 219 months, they left XGBoost's ranking skill no better
@@ -127,7 +134,10 @@ GROUPS = {"insider": tuple(name for name in FEATURES if name.startswith("ins_"))
 # inputs. Short interest, which FINRA's free files cover only from 2018, moved it
 # from 0.047 to 0.042 over 106 months (t -0.9): the models already score heavily
 # shorted stocks low. Both tested in December 2026.
-CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags", "short")
+# The customer signals (a supplier's stock following its large customers' a month
+# later, and how much of its revenue a few customers bring in) were added in December
+# 2026 and are on trial from the start.
+CANDIDATES = ("insider", "filings", "earnings", "issuance", "flags", "short", "customers")
 
 
 def production() -> list[str]:
@@ -178,6 +188,9 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
     flagged = red_flags.table(data, usable)
     flagged = dict(iter(flagged.groupby("date"))) if len(flagged) else {}
     flags_from = red_flags.coverage(data)
+    customer_lists = data.customer_links(usable)
+    customer_lists = (dict(iter(customer_lists.groupby("date"))) if len(customer_lists)
+                      else {})
     # Shares outstanding now, a year ago and three years ago, for every date at once.
     back = {d: [data.calendar[i - n] if i >= n else None for n in (YEAR, 3 * YEAR)]
             for d in usable for i in [data.calendar.get_loc(d)]}
@@ -292,6 +305,21 @@ def build(data: Dataset, dates, universe: Universe = Universe()) -> pd.DataFrame
         f["shi_ratio"] = short["ratio"].reindex(tickers)
         f["shi_days"] = short["days_to_cover"].reindex(tickers)
         f["shi_change"] = short["ratio_change"].reindex(tickers)
+
+        # Customers: missing where the latest report names none the models could rank.
+        links = customer_lists.get(date)
+        if links is not None:
+            moved = prices.iloc[i] / prices.iloc[i - MONTH] - 1  # every stock's latest month
+            weight = links["share"].fillna(ASSUMED_CUSTOMER_SHARE)
+            gained = links["customer"].map(moved)
+            priced = gained.notna()
+            by = links.loc[priced, "ticker"]
+            f["cus_return_1m"] = ((gained[priced] * weight[priced]).groupby(by).sum()
+                                  / weight[priced].groupby(by).sum()).reindex(tickers)
+            f["cus_share"] = (links.groupby("ticker")["share"].sum(min_count=1) / 100) \
+                .clip(upper=1.0).reindex(tickers)
+        else:
+            f["cus_return_1m"] = f["cus_share"] = np.nan
 
         # Issuance: log growth in shares outstanding, splits taken out.
         held = shares.get(date)

@@ -543,6 +543,36 @@ class Dataset:
             frame[column] = as_dates(frame[column])
         return frame
 
+    def customer_links(self, dates: Sequence[pd.Timestamp]) -> pd.DataFrame:
+        """The large customers each company's latest annual report names, as known at
+        each date: the report is the latest of the company's measured in the past year
+        and filed before the date (filings/customers.py). Columns: date, ticker,
+        customer, share (percent of the company's revenue; missing where not given).
+        A company whose latest report names none has no rows. Empty when the lake has
+        no customer_links or filing_changes table."""
+        columns = ["date", "ticker", "customer", "share"]
+        if not {"customer_links", "filing_changes"} <= set(self.version) or not len(dates):
+            return pd.DataFrame(columns=columns)
+        return self._by_dates("customers", dates, self._query_customers)
+
+    def _query_customers(self, dates) -> pd.DataFrame:
+        frame = self.query(
+            f"""
+            WITH days AS (SELECT unnest($dates) AS date),
+            latest AS (
+                SELECT days.date, f.ticker, f.accession
+                FROM days JOIN filing_changes f
+                  ON f.filed < days.date AND f.filed >= days.date - INTERVAL {FILING_FRESH_DAYS} DAY
+                QUALIFY row_number() OVER (PARTITION BY days.date, f.ticker
+                                           ORDER BY f.filed DESC, f.accession DESC) = 1
+            )
+            SELECT latest.date, latest.ticker, c.customer, c.share
+            FROM latest JOIN customer_links c ON c.accession = latest.accession
+            ORDER BY latest.date, latest.ticker, c.customer
+            """, {"dates": [pd.Timestamp(d).date() for d in dates]})
+        frame["date"] = as_dates(frame["date"])
+        return frame
+
     def _macro_rows(self, series: str) -> pd.DataFrame:
         if "macro" not in self.version:
             raise ValueError("the lake has no macro table: set FRED_API_KEY and run "

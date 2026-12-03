@@ -1,12 +1,21 @@
 """Who sells to whom: the customers annual reports name, and their shares of revenue.
 The sentences are as real reports write them."""
 
+import json
+
+import numpy as np
 import pandas as pd
 import pytest
+from synthetic import DATES, build_lake
+from test_filings import CONTACT, FakeSec, Reply, submissions
 
-from crispyguide.filings import customers, text
+from crispyguide import cli
+from crispyguide.filings import corpus, customers, edgar, kinship, text, trends
+from crispyguide.ml import features
+from crispyguide.research.data import Dataset
 
 T = pd.Timestamp
+FILED = {2019: "2020-02-14", 2020: "2021-02-12"}  # each fiscal year's report
 
 
 def directory() -> customers.Directory:
@@ -207,3 +216,187 @@ def test_one_reports_mentions_of_a_customer_are_one_link():
     assert found["WMT"]["share"] == 20.0  # the share given most often
     assert found["WMT"]["sentence"].startswith("Sales to Walmart")
     assert found["TGT"]["share"] is None and found["TGT"]["sentence"].startswith("Walmart, Target")
+
+
+# ---------------------------------------------------------------- a small corpus
+
+
+def annual_report(k: int, year: int) -> bytes:
+    """S00 names S03 and its share; S01 names S03 and S05 with theirs; S02 names three
+    with one share between them; the rest name no one. Each says it twice, as reports
+    do: in the description of the business and in the notes."""
+    said = {
+        0: f"Sales to Stock 3 Inc. accounted for {30 if year == 2019 else 25}% and 22% of our "
+           f"net sales in {year} and {year - 1}, respectively.",
+        1: "Stock 3 and Stock 5, Inc. accounted for 12% and 11% of revenue, respectively.",
+        2: "Our largest customers, Stock 3, Stock 5 and Stock 6, together accounted for 40% "
+           "of net sales.",
+    }.get(k, "No customer accounted for 10% or more of our net sales.")
+    return f"""<html><body><p>Item 1. Business</p>
+<p>{"We make parts for other companies. " * 60}</p><p>Customers</p><p>{said}</p>
+<p>Item 1A. Risk Factors</p><div>{"Our results may suffer. " * 80}</div>
+<p>Item 2. Properties</p><p>We lease an office.</p>
+<p>Item 7. Management's Discussion and Analysis</p><div>{"Revenue grew. " * 150}</div>
+<p>Item 8. Financial Statements</p><p>Note 12. Customers. {said}</p></body></html>""".encode()
+
+
+@pytest.fixture(scope="module")
+def sold(tmp_path_factory):
+    """Ten companies' reports for two years, fetched and measured."""
+    tmp = tmp_path_factory.mktemp("customers")
+    data = build_lake(tmp / "lake")
+    universe = corpus.pilot_universe(data, since=str(DATES[0].date()))
+    pages = {}
+    for k, company in enumerate(universe.itertuples()):
+        filings = []
+        for year, filed in FILED.items():
+            accession = f"{company.cik:010d}-{year % 100}-000001"
+            doc = f"r{year}.htm"
+            filings.append((accession, "10-K", filed, f"{year}-12-31", doc))
+            url = f"{edgar.ARCHIVES}/{company.cik}/{accession.replace('-', '')}/{doc}"
+            pages[url] = Reply(content=annual_report(k, year))
+        pages[f"{edgar.SUBMISSIONS}/CIK{company.cik:010d}.json"] = submissions(company.cik,
+                                                                                filings)
+    root = tmp / "filings"
+    corpus.fetch(root, universe, edgar.Edgar(CONTACT, session=FakeSec(pages),
+                                             sleep=lambda s: None), since="2019-01-01")
+    corpus.measure(root, tmp, workers=1)
+    return tmp, root
+
+
+def test_each_report_is_read_once_and_its_customers_linked(sold):
+    tmp, root = sold
+    with pytest.raises(ValueError, match="haven't been worked out yet"):
+        customers.load(tmp)
+    got = customers.gather(root, tmp, workers=1)
+    assert (got["reports"], got["read"], got["unreadable"]) == (20, 20, 0)
+    assert customers.gather(root, tmp, workers=2)["read"] == 0  # never read twice
+    kept = customers.business_texts(tmp, ["0000001000-20-000001", "nothing"])
+    assert list(kept) == ["0000001000-20-000001"]
+    assert kept["0000001000-20-000001"].startswith("Item 1. Business\nWe make parts")
+    # Who names whom reads the description of the business too.
+    report = pd.DataFrame({"cik": [1000], "accession": ["0000001000-20-000001"]})
+    assert "We make parts" in kinship.originals(root, report, tmp)[0]
+    assert "We make parts" not in kinship.originals(root, report)[0]
+
+    built = customers.build(root, tmp, Dataset(tmp / "lake"))
+    assert (built["reports"], built["naming"], built["links"], built["with_share"]) == (
+        20, 6, 12, 6)
+    assert customers.current(tmp)
+    held = customers.load(tmp)
+    s00 = held.links[held.links["ticker"] == "S00"]
+    assert s00["customer"].tolist() == ["S03", "S03"] and s00["share"].tolist() == [30.0, 25.0]
+    assert s00["sentence"].iloc[1].startswith("Sales to Stock 3 Inc. accounted for 25%")
+
+    one = customers.one(held, "s00")
+    assert one["latest"]["accession"] == "0000001000-20-000001"
+    assert one["customers"]["share"].tolist() == [25.0]
+    assert one["history"].loc["S03"].tolist() == [30.0, 25.0] and one["years"] == [2020, 2021]
+    three = customers.one(held, "S03")
+    assert three["customers"].empty
+    assert three["named_by"].set_index("ticker")["share"].to_dict() == pytest.approx(
+        {"S00": 25.0, "S01": 12.0, "S02": np.nan}, nan_ok=True)
+    lines = customers.describe(held, "S00", pd.Series({"S03": "Stock 3"}))
+    assert lines[0] == ("S00's annual report filed 2021-02-12 names as large customers: "
+                        "S03 (Stock 3), 25%.")
+    assert lines[1] == "  S03 over the years: 2020 30%, 2021 25%"
+    assert customers.describe(held, "S03")[-1].startswith(
+        "Named as a large customer in 3 other companies' latest reports: S00, 25% of its "
+        "revenue; S01, 12% of its revenue; S02, share not given")
+    assert "names no customer" in customers.describe(held, "S04")[0]
+    assert customers.describe(held, "XYZ")[0] == "XYZ has no annual report in the corpus."
+    most = customers.most_named(held)
+    assert most.iloc[0][["customer", "suppliers", "with_share"]].tolist() == ["S03", 3, 2]
+    assert customers.most_dependent(held).iloc[0][["ticker", "customer", "share"]].tolist() \
+        == ["S00", "S03", 25.0]
+
+
+def test_the_links_reach_the_lake_and_the_models_inputs(sold):
+    tmp, root = sold
+    customers.gather(root, tmp, workers=1)
+    customers.build(root, tmp, Dataset(tmp / "lake"))
+    data = Dataset(tmp / "lake")
+    assert "customer_links" in data.version
+    assert data.customer_links([T("2020-01-31")]).empty  # nothing filed yet
+    known = data.customer_links([T("2021-03-31")])
+    pairs = {(r.ticker, r.customer): r.share for r in known.itertuples()}
+    assert pairs == pytest.approx({("S00", "S03"): 25.0, ("S01", "S03"): 12.0,
+                                   ("S01", "S05"): 11.0, ("S02", "S03"): np.nan,
+                                   ("S02", "S05"): np.nan, ("S02", "S06"): np.nan},
+                                  nan_ok=True)
+
+    day = data.calendar[300]  # after the second reports were filed
+    frame = features.build(data, [day]).set_index("ticker")
+    prices = data.stock_prices_filled()
+    i = data.calendar.get_loc(day)
+    moved = prices.iloc[i] / prices.iloc[i - features.MONTH] - 1
+    assert frame.loc["S00", "cus_return_1m"] == pytest.approx(moved["S03"])
+    assert frame.loc["S01", "cus_return_1m"] == pytest.approx(
+        (12 * moved["S03"] + 11 * moved["S05"]) / 23)
+    assert frame.loc["S02", "cus_return_1m"] == pytest.approx(
+        moved[["S03", "S05", "S06"]].mean())
+    assert frame.loc["S00", "cus_share"] == pytest.approx(0.25)
+    assert frame.loc["S01", "cus_share"] == pytest.approx(0.23)
+    assert np.isnan(frame.loc["S02", "cus_share"])  # shares not given
+    assert frame.drop(index=["S00", "S01", "S02"])[["cus_return_1m", "cus_share"]] \
+        .isna().all().all()
+    assert features.GROUPS["customers"] == ("cus_return_1m", "cus_share")
+    assert "customers" in features.CANDIDATES
+    assert not set(features.GROUPS["customers"]) & set(features.production())
+
+
+def test_reports_that_cannot_be_read_are_left_for_the_next_run(sold, tmp_path, monkeypatch):
+    _, root = sold
+    real = customers.read
+
+    def flaky(root, cik, accession):
+        if cik >= 1004:
+            raise OSError("gone")
+        return real(root, cik, accession)
+
+    monkeypatch.setattr(customers, "read", flaky)
+    monkeypatch.setattr(trends, "RETRIES", (0, 0))
+    with pytest.raises(ValueError, match="12 reports couldn't be read; the 8 read are kept"):
+        customers.gather(root, tmp_path, workers=1)
+    assert customers.stamp(tmp_path) is None
+    monkeypatch.setattr(customers, "read", real)
+    again = customers.gather(root, tmp_path, workers=1)
+    assert (again["read"], again["reports"]) == (12, 20)
+    assert customers.stamp(tmp_path) == {"reports": 20, "build": customers.BUILD}
+
+
+def test_the_command_line_and_the_connections_tab_show_who_sells_to_whom(
+        sold, monkeypatch, capsys):
+    tmp, root = sold
+    monkeypatch.setenv("CG_DATA_DIR", str(tmp))
+    monkeypatch.setenv("CG_FILINGS_DIR", str(root))
+    monkeypatch.setenv("SHARADAR_YEARS", "5")
+    assert cli.main(["filings", "customers", "--build"]) == 0
+    out = capsys.readouterr().out
+    assert "12 links from 6 of 20 reports: 3 companies naming 3 customers" in out
+    assert "S03    Stock 3                             3 companies, typically 18.5% of their" \
+        in out
+    assert cli.main(["filings", "customers", "S01"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "names as large customers: S03 (Stock 3), 12%; S05 (Stock 5), 11%." in out
+    assert "As the latest report puts it: S03: Stock 3 and Stock 5, Inc. accounted" in out
+    assert cli.main(["filings", "status"]) == 0
+    assert "customers named: 12 links from 6 of 20 reports" in capsys.readouterr().out
+
+    from streamlit.testing.v1 import AppTest
+
+    from test_web import APP
+
+    monkeypatch.setenv("CG_WEB_PASSWORD", "")
+    at = AppTest.from_file(str(APP), default_timeout=120)
+    at.run()
+    assert not at.exception
+    assert any("6 name such a customer" in c.value for c in at.caption)
+    at.text_input(key="cus.ticker").set_value("S03").run()
+    assert not at.exception
+    assert any(m.value.startswith("**Named as a large customer in other companies' latest "
+                                  "reports** (3)") for m in at.markdown)
+    at.text_input(key="cus.ticker").set_value("S00").run()
+    assert not at.exception
+    specs = [json.loads(chart.proto.spec) for chart in at.get("vega_lite_chart")]
+    assert any('"Share of revenue"' in json.dumps(spec) for spec in specs)

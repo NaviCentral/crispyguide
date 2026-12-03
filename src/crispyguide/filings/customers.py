@@ -593,7 +593,7 @@ def links_of(names: Directory, report: dict, own=frozenset()) -> list[dict]:
 def build(root: Path, data_dir: Path, data, progress=None) -> dict:
     """The links from every report read, saved and put in the lake."""
     names = directory(data, root)
-    index = corpus.index(root).set_index("accession")
+    index = corpus.index(root).drop_duplicates("accession").set_index("accession")
     files = sorted(folder(data_dir).glob("shard-*.parquet"))
     if not files:
         raise ValueError("no report has been read for its customers yet: run `cg filings "
