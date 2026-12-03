@@ -614,6 +614,17 @@ def _filings_trends(settings, args) -> int:
         more = len(rows) - len(shown)
         return ", ".join(shown) + (f" and {more:,} more" if more > 0 else "")
 
+    if args.action == "phrase" and args.quarterly:
+        from .filings import quarterly
+
+        by = quarterly.phrase(data_dir, args.text)
+        print(f"\"{trends.tidy(args.text)}\" in management's discussion, quarter by quarter: "
+              "each company's report of the quarter (the annual report in the quarter it is "
+              "filed)")
+        print(f"\n{'quarter':<9}{'companies':>10}{'using it':>10}{'share':>8}")
+        for r in by.itertuples():
+            print(f"{r.quarter:<9}{r.companies:>10,}{r.using:>10,}{r.share:>8.1%}")
+        return 0
     if args.action == "phrase":
         found = trends.phrase(data_dir, args.text, args.section)
         for line in trends.describe_phrase(found):
@@ -717,6 +728,31 @@ def _filings_trends(settings, args) -> int:
               + named(one["early"]))
         print("\nCompanies adding to it this year, by sector: " + ", ".join(
             f"{r.sector} {r.companies}" for r in one["sectors"].itertuples()))
+        try:
+            from .filings import quarterly
+
+            by = quarterly.Quarters(data_dir).theme(args.number)["quarters"].tail(12)
+            print("\nIn quarterly reports, the companies adding to it: " + "  ".join(
+                f"{r.quarter} {r.share:.1%}" for r in by.itertuples()))
+        except ValueError:
+            pass  # the quarterly reports haven't been counted on this server
+        return 0
+    if args.quarterly:
+        from .filings import quarterly
+
+        quarters = quarterly.Quarters(data_dir)
+        ranked = quarters.spreading(held, fading=args.fading).head(args.top)
+        usual = ", ".join(quarters.usual_quarters())
+        print(f"Risks quarterly reports added in {quarters.latest}: passages in no annual "
+              "report or earlier quarterly report of the company's that year, put in the "
+              f"nearest theme.\nshare: companies adding to the theme, of those filing a "
+              f"quarterly report that could be compared. usual: the same quarter of the "
+              f"years before ({usual}). {'Fading' if args.fading else 'Spreading'} most:\n")
+        print(f"{'theme':>5}{'share':>8}{'usual':>8}{'last quarter':>14}{'companies':>11}"
+              "  what its passages are about")
+        for r in ranked.itertuples():
+            print(f"{r.theme:>5}{r.share:>8.1%}{r.usual:>8.1%}{r.last_quarter:>14.1%}"
+                  f"{r.companies:>11,}  {trends.label(r)}")
         return 0
     ranked = trends.spreading(held, fading=args.fading).head(args.top)
     print(f"Risks newly written about, grouped by meaning: {held.meta['themes']} themes from "
@@ -811,9 +847,32 @@ def _filings_quarterly(settings, args) -> int:
               "requests to the SEC")
         for line in got["failed"][:10]:
             print("  " + line)
+    data_dir = settings.data_dir
+    if args.build:
+        from .filings import embed
+
+        def parts(n, total):
+            print(f"  {n} of {total} parts", flush=True)
+
+        read = quarterly.gather(root, data_dir, args.workers, parts)
+        print(f"{read['read']:,} quarterly reports read now; {read['reports']:,} held",
+              flush=True)
+        judged = quarterly.newly_said(root, data_dir, embed.encoder(), parts)
+        print(f"{judged['reports']:,} judged now: {judged['compared']:,} against an annual "
+              f"report, {judged['with_risk']:,} with risk factors written out, "
+              f"{judged['new']:,} passages added", flush=True)
+        counted = quarterly.build_themes(data_dir)
+        print(f"{counted['passages']:,} added passages counted by theme over "
+              f"{counted['quarters']} quarters, to {counted['latest']}")
     held = corpus.index(quarterly.folder(root))
     print(f"quarterly reports held: {len(held):,} from {held['cik'].nunique():,} companies"
           + (f", filed {held['filed'].min()} to {held['filed'].max()}" if len(held) else ""))
+    done = quarterly.status(data_dir)
+    if done["text"]:
+        print(f"read on this server: {done['text']['reports']:,}")
+    if done["themes"]:
+        print(f"risks added mid-year: {done['themes']['passages']:,} passages, counted to "
+              f"{done['themes']['latest']}")
     return 0
 
 
@@ -1707,6 +1766,9 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("text", help='in quotes, such as "supply chain"; tariff* finds tariffs too')
     a.add_argument("--section", choices=("either", "risk", "mdna"), default="either",
                    help="risk factors, management's discussion, or either (default)")
+    a.add_argument("--quarterly", action="store_true",
+                   help="quarter by quarter, through management's discussion in each "
+                        "quarter's report")
     a = actions.add_parser("themes", help="newly written risks grouped by meaning: which are "
                                           "spreading")
     a.add_argument("--build", action="store_true",
@@ -1717,6 +1779,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="have Claude title the themes not named before (needs "
                         "ANTHROPIC_API_KEY; costs money, up to CG_THEME_BUDGET_USD a run)")
     a.add_argument("--fading", action="store_true", help="the ones falling away instead")
+    a.add_argument("--quarterly", action="store_true",
+                   help="the risks quarterly reports added in the latest quarter, against the "
+                        "same quarter of the years before")
     a.add_argument("--top", type=int, default=25, help="how many to list (default 25)")
     a = actions.add_parser("theme", help="one theme: its years, typical passages, first movers")
     a.add_argument("number", type=int)
@@ -1731,6 +1796,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="download the quarterly reports not yet held (resumes; needs "
                         "CG_SEC_CONTACT and the NAS)")
     a.add_argument("--limit", type=int, metavar="N", help="with --fetch: the first N companies")
+    a.add_argument("--build", action="store_true",
+                   help="on the server, with the NAS: read the reports not read before, find "
+                        "the risks they add, and count them by theme and quarter")
+    a.add_argument("--workers", type=int)
     a = actions.add_parser("customers", help="who sells to whom: the large customers annual "
                                              "reports name, and their shares of revenue")
     a.add_argument("ticker", nargs="?", help="one company; without it, the overview")

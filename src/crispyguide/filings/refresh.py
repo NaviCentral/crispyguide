@@ -14,6 +14,8 @@
     customers each new report's description of the business and the sentences that
               may name its large customers (customers.gather), and from those who
               sells to whom (customers.build), into the lake
+    quarters  the quarterly reports: new ones fetched and read, the risks they add
+              found, and counted by theme and quarter (quarterly.py)
     kinship   who reads alike and who names whom (kinship.build)
 
 The scheduler runs it once a month, in a process of its own (`cg filings refresh`),
@@ -35,7 +37,8 @@ from pathlib import Path
 
 import pandas as pd
 
-STEPS = ("fetch", "embed", "measure", "index", "themes", "names", "customers", "kinship")
+STEPS = ("fetch", "embed", "measure", "index", "themes", "names", "customers", "quarters",
+         "kinship")
 TIMEOUT_HOURS = 12
 
 
@@ -124,7 +127,7 @@ def run(settings, say=print, sec=None, encoder=None, claude=None, today=None) ->
 
 def _run(settings, say, sec, encoder, claude, today) -> dict:
     from ..research.data import Dataset
-    from . import corpus, customers, edgar, embed, kinship, titles, trends
+    from . import corpus, customers, edgar, embed, kinship, quarterly, titles, trends
 
     data_dir = settings.data_dir
     record = last(data_dir)
@@ -147,7 +150,8 @@ def _run(settings, say, sec, encoder, claude, today) -> dict:
         data = Dataset(settings.lake)
 
         begin("fetch")
-        client = sec or edgar.Edgar(settings.sec_contact or "")
+        # One list of each company's reports, for the annual and the quarterly fetch.
+        client = sec or edgar.Edgar(settings.sec_contact or "").remembering()
         universe = corpus.full_universe(data, corpus.FULL_SINCE)
         got = corpus.fetch(root, universe, client, corpus.FULL_SINCE)
         mended = corpus.mend(root, universe, corpus.annual_dates(data, corpus.FULL_SINCE),
@@ -159,7 +163,8 @@ def _run(settings, say, sec, encoder, claude, today) -> dict:
                 if mended.get("renamed") else ""))
 
         begin("embed")
-        table = embed.run(root, encoder or embed.encoder())
+        encode = encoder or embed.encoder()
+        table = embed.run(root, encode)
         done(f"{len(table):,} reports embedded, {len(table.attrs.get('unread', [])):,} unreadable")
 
         begin("measure")
@@ -194,6 +199,15 @@ def _run(settings, say, sec, encoder, claude, today) -> dict:
                  f"{found['naming']:,} reports")
         else:
             done(f"nothing new to read: {gathered['reports']:,} reports held")
+
+        begin("quarters")
+        fetched = quarterly.fetch(root, universe, client, corpus.FULL_SINCE)
+        read = quarterly.gather(root, data_dir)
+        judged = quarterly.newly_said(root, data_dir, encode)
+        if fetched["reports"] and (judged["reports"] or not quarterly.current(data_dir)):
+            quarterly.build_themes(data_dir)
+        done(f"{fetched['reports']:,} quarterly reports held, {read['read']:,} read now, "
+             f"{judged['new']:,} risk passages added in them; {len(fetched['failed'])} problems")
 
         begin("kinship")
         if (built["rebuilt"] or _stamp(kinship.folder(data_dir) / "kinship.json") != stamp

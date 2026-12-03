@@ -1,6 +1,7 @@
 """Theme titles from Claude, remembered and reused; and the monthly refresh that runs
 every filings step in order."""
 
+import functools
 import json
 import shutil
 from types import SimpleNamespace
@@ -126,6 +127,9 @@ def test_the_monthly_refresh_runs_every_step_and_records_it(tmp_path, monkeypatc
     monkeypatch.setattr(corpus, "full_universe", lambda data, since: universe)
     monkeypatch.setattr(corpus, "annual_dates", lambda data, since: annual)
     monkeypatch.setattr(kinship, "MIN_WORDS", 10)
+    # Measured in this process: spawning workers after a test has run the web app in it
+    # has now and then killed one (the refresh itself runs in a process of its own).
+    monkeypatch.setattr(corpus, "measure", functools.partial(corpus.measure, workers=1))
     monkeypatch.setenv("CG_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("CG_FILINGS_DIR", str(tmp_path / "filings"))
     monkeypatch.setenv("SHARADAR_YEARS", "5")

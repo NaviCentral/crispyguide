@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from crispyguide.filings import trends
+from crispyguide.filings import quarterly, trends
 from crispyguide.research.data import Dataset
 from crispyguide.web import charts
 
@@ -44,6 +44,26 @@ def _alike(data_dir: str, wanted: str, key: str):
 @st.cache_resource(max_entries=2, show_spinner=False)
 def _themes(data_dir: str, key: str) -> trends.Themes:
     return trends.themes(Path(data_dir))
+
+
+@st.cache_data(max_entries=40, show_spinner="Reading every quarter's discussion…")
+def _by_quarter(data_dir: str, wanted: str, key: str) -> pd.DataFrame:
+    return quarterly.phrase(Path(data_dir), wanted)
+
+
+@st.cache_resource(max_entries=2, show_spinner=False)
+def _quarters(data_dir: str, key: str) -> quarterly.Quarters:
+    return quarterly.Quarters(Path(data_dir))
+
+
+def _quarter_key(data_dir: Path) -> str:
+    built = quarterly.local(data_dir) / "themes.json"
+    return str(built.stat().st_mtime) if built.exists() else "none"
+
+
+def _quarter_dates(quarters: pd.Series) -> pd.Series:
+    """A quarter (2025Q3) as the day it ends, for a chart."""
+    return pd.PeriodIndex(quarters, freq="Q").end_time.normalize().to_series(index=quarters.index)
 
 
 def _named(rows: pd.DataFrame, known: pd.DataFrame) -> pd.DataFrame:
@@ -105,14 +125,36 @@ def _phrase_view(data_dir: Path, known: pd.DataFrame, key: str) -> None:
     st.markdown(f"**{lines[0]}**")
     for line in lines[1:]:
         st.markdown(line)
+    years = found.by_year()
+    if found.companies:
+        label = f"Companies using \"{found.phrase}\""
+        long = pd.DataFrame({"date": pd.to_datetime(years["year"].astype(str) + "-12-31"),
+                             "series": label, "value": years["share"]})
+        st.altair_chart(charts.lines(long, {label: charts.series_color(0)},
+                                     "Share of companies", ".0%", height=280,
+                                     tooltip_format=".1%"), width="stretch")
+    # Before the early return: a phrase new this year may be in no annual report yet.
+    if st.toggle("Quarter by quarter, through management's discussion",
+                 key="reports.quarterly",
+                 help="Each company's report of the quarter: its quarterly report, or its "
+                      "annual report in the quarter that is filed. Risk factors aren't "
+                      "searched: most quarterly reports leave them out."):
+        try:
+            by = _by_quarter(str(data_dir), asked[0], key + _quarter_key(data_dir))
+        except ValueError as exc:
+            st.info(str(exc))
+        else:
+            label = f"Companies discussing \"{found.phrase}\""
+            long = pd.DataFrame({"date": _quarter_dates(by["quarter"]), "series": label,
+                                 "value": by["share"]})
+            st.altair_chart(charts.lines(long, {label: charts.series_color(0)},
+                                         "Share of companies", ".0%", height=260,
+                                         tooltip_format=".1%"), width="stretch")
+            st.dataframe(by.tail(12).iloc[::-1], hide_index=True, height=250, column_config={
+                "quarter": "Quarter filed", "companies": "Companies reporting",
+                "using": "Discussing it", "share": _share("Share")})
     if not found.companies:
         return
-    years = found.by_year()
-    label = f"Companies using \"{found.phrase}\""
-    long = pd.DataFrame({"date": pd.to_datetime(years["year"].astype(str) + "-12-31"),
-                         "series": label, "value": years["share"]})
-    st.altair_chart(charts.lines(long, {label: charts.series_color(0)}, "Share of companies",
-                                 ".0%", height=280, tooltip_format=".1%"), width="stretch")
     left, right = st.columns(2)
     with left:
         st.markdown("**By filing year**")
@@ -193,21 +235,50 @@ def _themes_view(data_dir: Path, known: pd.DataFrame, key: str) -> None:
            if held.table["title"].notna().any() else
            "Each is named by the words that set it apart, which the computer picks: read "
            "the passages before trusting one."))
-    fading = st.toggle("Show the ones falling away instead", key="reports.fading")
-    ranked = trends.spreading(held, fading=fading)
+    try:
+        quarters = _quarters(str(data_dir), key + _quarter_key(data_dir))
+    except ValueError:
+        quarters = None
+    c1, c2 = st.columns(2)
+    fading = c1.toggle("Show the ones falling away instead", key="reports.fading")
+    by_quarter = quarters is not None and c2.toggle(
+        f"Rank by what quarterly reports added in {quarters.latest}", key="reports.by_quarter",
+        help="Risk passages in a quarterly report that aren't in the company's latest annual "
+             "report or its quarterly reports since, put in the nearest theme. Usual: the "
+             "same quarter of the three years before, so the season doesn't count.")
+    if by_quarter:
+        ranked = quarters.spreading(held, fading=fading)
+        st.caption(f"The share of companies filing a quarterly report in {quarters.latest} that "
+                   "added a passage to the theme, against the same quarter of the years "
+                   f"before ({', '.join(quarters.usual_quarters())}).")
+        if ranked.empty:
+            st.caption(f"No theme had {quarterly.MIN_COMPANIES} or more companies adding to "
+                       f"it in {quarters.latest}.")
+    else:
+        ranked = trends.spreading(held, fading=fading)
     ranked = ranked.assign(shown=[trends.label(r) for r in ranked.to_dict("records")])
     titled = ranked["title"].notna().any()
-    st.dataframe(
-        ranked.head(60), hide_index=True, height=420,
-        column_order=["theme", "shown", "share", "usual", "last_year", "companies",
-                      "peak_year", *(["name"] if titled else [])],
-        column_config={
-            "theme": st.column_config.NumberColumn("#", format="%d"),
-            "shown": st.column_config.Column("What its passages are about", width="large"),
-            "name": st.column_config.Column("Its distinctive words", width="medium"),
-            "share": _share(str(latest)), "usual": _share("Usual"),
-            "last_year": _share(str(latest - 1)), "companies": "Companies",
-            "peak_year": st.column_config.NumberColumn("Peak", format="%d")})
+    if by_quarter:
+        st.dataframe(
+            ranked.head(60), hide_index=True, height=420,
+            column_order=["theme", "shown", "share", "usual", "last_quarter", "companies"],
+            column_config={
+                "theme": st.column_config.NumberColumn("#", format="%d"),
+                "shown": st.column_config.Column("What its passages are about", width="large"),
+                "share": _share(quarters.latest), "usual": _share("Usual"),
+                "last_quarter": _share("The quarter before"), "companies": "Companies"})
+    else:
+        st.dataframe(
+            ranked.head(60), hide_index=True, height=420,
+            column_order=["theme", "shown", "share", "usual", "last_year", "companies",
+                          "peak_year", *(["name"] if titled else [])],
+            column_config={
+                "theme": st.column_config.NumberColumn("#", format="%d"),
+                "shown": st.column_config.Column("What its passages are about", width="large"),
+                "name": st.column_config.Column("Its distinctive words", width="medium"),
+                "share": _share(str(latest)), "usual": _share("Usual"),
+                "last_year": _share(str(latest - 1)), "companies": "Companies",
+                "peak_year": st.column_config.NumberColumn("Peak", format="%d")})
     if ranked.empty:
         return
     numbers = list(ranked["theme"])
@@ -231,6 +302,20 @@ def _themes_view(data_dir: Path, known: pd.DataFrame, key: str) -> None:
         st.altair_chart(charts.lines(long, {label: charts.series_color(0)},
                                      "Share of companies", ".0%", height=240,
                                      tooltip_format=".1%"), width="stretch")
+    if quarters is not None:
+        one_quarter = quarters.theme(int(number))
+        by = one_quarter["quarters"]
+        if len(by) > 1:
+            label = "Companies adding to it in quarterly reports"
+            long = pd.DataFrame({"date": _quarter_dates(by["quarter"]), "series": label,
+                                 "value": by["share"]})
+            st.markdown("**In quarterly reports**, quarter by quarter")
+            st.altair_chart(charts.lines(long, {label: charts.series_color(1)},
+                                         "Share of companies", ".0%", height=220,
+                                         tooltip_format=".1%"), width="stretch")
+        for example in one_quarter["examples"]:
+            st.markdown(f"> {example['text'][:900]}\n>\n> — added in a quarterly report filed "
+                        f"{example['filed']}")
     st.markdown(f"**The passages most typical of it in {latest}**")
     for example in one["examples"]:
         name = known["name"].get(example["ticker"], "")
