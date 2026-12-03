@@ -100,17 +100,7 @@ def tidy(passage: str) -> str:
 
 def _again(read):
     """Call `read`, trying again when the NAS doesn't answer."""
-    import time
-
-    for wait in (*RETRIES, None):
-        try:
-            return read()
-        except FileNotFoundError:
-            raise
-        except OSError:
-            if wait is None:
-                raise
-            time.sleep(wait)
+    return corpus.patiently(read, RETRIES)
 
 
 def _read(root: Path, cik: int, accession: str) -> dict:

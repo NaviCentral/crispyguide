@@ -10,10 +10,11 @@ year's report:
   (new risks), weighted by length;
 - risk_dropped_share: the share of last year's text with no close match this year.
 
-This is the GPU's job, so it runs on the worker: `cg filings embed`. It reads the
-reports from the NAS and writes <filings dir>/semantic.parquet there, which
+The whole corpus is the GPU's job and was done on the worker: `cg filings embed`. It
+reads the reports from the NAS and writes <filings dir>/semantic.parquet there, which
 `cg filings measure` on the server folds into its table. Each report's passage
-vectors are kept on the NAS too, so a rerun only embeds what is new.
+vectors are kept on the NAS too, so a rerun only embeds what is new: a month's new
+reports are little enough for the server's own processor.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from . import corpus, text
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"  # small, fast, 384 numbers a passage
 CLOSE = 0.7  # cosine similarity at or above which a passage "was said before"
 MAX_PASSAGES = 600  # per report: a guard against a parse that swallowed the whole filing
+GIVE_UP_AFTER = 5  # unreadable reports in a row: the NAS has gone, not the reports
 COLUMNS = ["cik", "accession", "passages", "risk_semantic", "risk_new_share",
            "risk_dropped_share"]
 
@@ -40,7 +42,11 @@ def encoder(model: str = MODEL, device: str | None = None, batch: int = 256):
         from sentence_transformers import SentenceTransformer
     except ImportError:
         raise ValueError("sentence-transformers isn't installed; install crispyguide with the "
-                         "filings extra on the GPU worker") from None
+                         "filings extra") from None
+    if device is None:  # the graphics card if there is one; otherwise the processor
+        import torch
+
+        device = "cuda" if torch.cuda.is_available() else "cpu"
     loaded = SentenceTransformer(model, device=device)
 
     def encode(passages: list[str]) -> np.ndarray:
@@ -83,16 +89,27 @@ def compare(now, before) -> dict[str, float]:
 
 def run(root: Path, encode, progress=None) -> pd.DataFrame:
     """Measure every report held against the same company's previous one, and save
-    <filings dir>/semantic.parquet."""
+    <filings dir>/semantic.parquet. If the NAS stops answering, or more than
+    corpus.MAX_UNREADABLE of the reports can't be read, nothing is saved: a ValueError."""
     held = corpus.index(root).sort_values(["cik", "period", "filed"])
-    rows, done = [], 0
+    rows, done, unread, in_a_row = [], 0, [], 0
     groups = list(held.groupby("cik"))
     for _, group in groups:
         before, before_period = None, None
         for r in group.itertuples():
             try:
-                now = _vectors(root, r.cik, r.accession, encode)
-            except Exception:  # an unreadable report: it has no measure, nor has the next
+                now = corpus.patiently(
+                    lambda r=r: _vectors(root, r.cik, r.accession, encode))
+                in_a_row = 0
+            except Exception as exc:  # it has no measure, nor has the next: but say so
+                unread.append(f"{r.ticker} {r.accession}: {type(exc).__name__}: "
+                              f"{str(exc)[:120]}")
+                in_a_row += 1
+                if in_a_row >= GIVE_UP_AFTER:
+                    raise ValueError(
+                        f"{in_a_row} reports in a row couldn't be read, the last: "
+                        f"{unread[-1]}. Is the NAS answering? Nothing is saved; what was "
+                        "embedded is kept, so run it again.") from None
                 before = None
                 continue
             period = pd.Timestamp(r.period or r.filed)
@@ -105,7 +122,11 @@ def run(root: Path, encode, progress=None) -> pd.DataFrame:
         done += 1
         if progress and (done % 25 == 0 or done == len(groups)):
             progress(done, len(groups))
+    if len(unread) > corpus.MAX_UNREADABLE * len(held):
+        raise ValueError(f"{len(unread):,} of {len(held):,} reports couldn't be read, so the "
+                         f"measures by meaning are left as they were. The first: {unread[0]}")
     table = pd.DataFrame(rows, columns=COLUMNS)
+    table.attrs["unread"] = unread
     tmp = root / "semantic.parquet.tmp"
     table.to_parquet(tmp, index=False)
     os.replace(tmp, root / "semantic.parquet")

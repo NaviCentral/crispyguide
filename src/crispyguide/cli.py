@@ -722,6 +722,22 @@ def cmd_filings(settings, args) -> int:
         print(f"reports held: {len(held):,} from {held['cik'].nunique():,} companies, "
               f"{held['bytes'].sum() / 1e9:.2f} GB compressed"
               + (f", filed {held['filed'].min()} to {held['filed'].max()}" if len(held) else ""))
+        moved = held[held["filer"] != held["cik"]]
+        if len(moved):
+            print(f"of them filed under an earlier SEC number: {len(moved):,}, by "
+                  f"{moved['cik'].nunique():,} companies")
+        try:
+            data = Dataset(settings.lake)
+            got = corpus.coverage(root, corpus.full_universe(data, corpus.FULL_SINCE),
+                                  corpus.annual_dates(data, corpus.FULL_SINCE))
+            if got["known"]:
+                print(f"annual filings the fundamentals know of since {corpus.FULL_SINCE[:4]}: "
+                      f"{got['known']:,}; held {got['held']:,} ({got['held'] / got['known']:.1%}); "
+                      f"{got['unread']:,} more are of a kind that isn't read (20-F, 40-F, "
+                      "10-KSB). The rest are mostly figures from a prospectus, before the "
+                      "company's first annual report.")
+        except Exception as exc:  # no lake here, or no fundamentals in it
+            print(f"annual filings known to the fundamentals: not counted ({exc})")
         try:
             table = corpus.changes(settings.data_dir)
             print(f"measured: {len(table):,} reports, {int(table['risk_cosine'].notna().sum()):,} "
@@ -755,13 +771,28 @@ def cmd_filings(settings, args) -> int:
 
         try:
             done = corpus.fetch(root, universe, client, since, limit=args.limit,
-                                progress=progress)
+                                progress=progress,
+                                relist_days=0 if args.again else corpus.RELIST_DAYS)
         except edgar.EdgarError as exc:
             raise ValueError(str(exc)) from None
         print(f"{done['reports']:,} reports held after {client.requests:,} requests; "
               f"{len(done['failed'])} problems")
         for line in done["failed"][:10]:
             print("  " + line[:200])
+        if args.limit is None:
+            # And the reports a company filed before it took the SEC number it has now.
+            annual = corpus.annual_dates(data, since)
+            asked = client.requests
+            try:
+                mended = corpus.mend(root, universe, annual, client, since, progress=progress)
+            except edgar.EdgarError as exc:
+                raise ValueError(str(exc)) from None
+            found = mended["found"]
+            print(f"{len(found):,} earlier SEC numbers found for {found['cik'].nunique():,} "
+                  f"companies; {mended['added']:,} of their reports added after "
+                  f"{client.requests - asked:,} requests; {len(mended['failed'])} problems")
+            for line in mended["failed"][:10]:
+                print("  " + line[:200])
         return 0
     if args.action == "embed":
         from .filings import embed
@@ -772,6 +803,8 @@ def cmd_filings(settings, args) -> int:
         table = embed.run(root, embed.encoder(args.model, args.device), progress)
         print(f"{len(table):,} reports embedded, {int(table['risk_semantic'].notna().sum()):,} "
               f"with a previous year to compare; saved to {root / 'semantic.parquet'}")
+        for line in table.attrs.get("unread", [])[:10]:
+            print("  couldn't be read: " + line)
         print(table[["risk_semantic", "risk_new_share", "risk_dropped_share"]].describe()
               .loc[["count", "mean", "25%", "50%", "75%"]]
               .to_string(float_format=lambda x: f"{x:.3f}"))
@@ -1502,6 +1535,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--since", metavar="YYYY-MM-DD",
                    help="annual reports filed from this day (default: 2006 for the full "
                         "universe, the first year with risk factors; 2009 for the pilot)")
+    a.add_argument("--again", action="store_true",
+                   help="ask about every company, even those asked in the past five days")
     a = actions.add_parser("measure", help="compare each report with the year before")
     a.add_argument("--workers", type=int)
     a = actions.add_parser("embed", help="on the GPU worker: what is new in each report's "

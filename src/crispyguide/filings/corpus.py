@@ -40,7 +40,17 @@ FULL_SINCE = "2006-01-01"
 FULL_MIN_MCAP = 300.0  # USD millions: the floor of the universe the models rank
 RELIST_DAYS = 5  # a company fetched in full this recently isn't asked about again
 MAX_FAILURES_IN_A_ROW = 10  # then the SEC is refusing us or down: stop, don't hammer it
-INDEX_COLUMNS = ["ticker", "cik", "accession", "form", "filed", "period", "document", "bytes"]
+INDEX_COLUMNS = ["ticker", "cik", "accession", "form", "filed", "period", "document", "bytes",
+                 "filer"]
+RETRIES = (2, 10, 30)  # seconds to wait before reading from the NAS again
+MAX_UNREADABLE = 0.01  # more of the reports than this unreadable: nothing is kept
+OTHER_ANNUAL = ("20-F", "40-F", "10KSB", "10-KSB", "10KSB40")  # annual reports not read
+MIN_EARLIER = 2  # annual reports that must match before another SEC number is the company's
+WORD_EARLIER = 3  # this many when the names only share their first word
+SURE_EARLIER = 4  # and this many when the names don't match at all
+STOPPED_DAYS = 400  # a company this long off the market no longer owns a joint report
+MATCHED = 0.8  # the share of dates, in the years it covers, that must match
+SETTLED_DAYS = 10  # days after a quarter ends before the SEC's list of it is final
 
 
 def folder(settings) -> Path:
@@ -78,10 +88,12 @@ def full_universe(data: Dataset, since: str = FULL_SINCE,
     found = data.query(
         """
         WITH big AS (SELECT DISTINCT ticker FROM daily
-                     WHERE marketcap >= $floor AND date >= $since)
+                     WHERE marketcap >= $floor AND date >= $since),
+             last AS (SELECT ticker, max(date) AS day FROM daily GROUP BY ticker)
         SELECT t.ticker, CAST(regexp_extract(t.secfilings, 'CIK=(\\d+)', 1) AS BIGINT) AS cik,
-               t.name
+               t.name, CASE WHEN t.isdelisted = 'Y' THEN last.day END AS until
         FROM big JOIN tickers t ON t.ticker = big.ticker AND t."table" = 'stocks'
+                 LEFT JOIN last ON last.ticker = big.ticker
         WHERE list_contains($categories, t.category) AND coalesce(t.exchange, '') <> 'OTC'
           AND regexp_matches(t.secfilings, 'CIK=\\d+')
         ORDER BY t.ticker
@@ -91,8 +103,32 @@ def full_universe(data: Dataset, since: str = FULL_SINCE,
 
 
 def index(root: Path) -> pd.DataFrame:
+    """Every report held. `cik` is the company's SEC number today, under which the
+    report is kept; `filer` the number it was filed under, which differs for a
+    company that has since registered afresh (Alphabet's reports before 2016 were
+    Google's)."""
     file = root / "index.parquet"
-    return pd.read_parquet(file) if file.exists() else pd.DataFrame(columns=INDEX_COLUMNS)
+    held = pd.read_parquet(file) if file.exists() else pd.DataFrame(columns=INDEX_COLUMNS)
+    if "filer" not in held:
+        held["filer"] = held["cik"]
+    held["filer"] = held["filer"].fillna(held["cik"]).astype("int64")
+    return held
+
+
+def patiently(read, waits=None):
+    """Call `read`, trying again when the NAS doesn't answer. A file that isn't there
+    is not waited for."""
+    import time
+
+    for wait in (*(RETRIES if waits is None else waits), None):
+        try:
+            return read()
+        except FileNotFoundError:
+            raise
+        except OSError:
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def _save_index(root: Path, rows: pd.DataFrame) -> None:
@@ -118,7 +154,15 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
     asking thousands more times: what it has is kept."""
     root.mkdir(parents=True, exist_ok=True)
     rows = index(root)
-    have = set(rows["accession"])
+    have = dict(zip(rows["accession"], rows["cik"].astype("int64")))
+    until = ({int(c.cik): str(c.until)[:10] for c in universe.itertuples() if pd.notna(c.until)}
+             if "until" in universe else {})
+
+    def stopped(cik: int, filed: str) -> bool:
+        """Whether a company had long left the market when a report was filed."""
+        last = until.get(int(cik))
+        return bool(last) and (pd.Timestamp(filed) - pd.Timestamp(last)).days > STOPPED_DAYS
+
     done_file = root / "companies.json"
     listed = json.loads(done_file.read_text()) if done_file.exists() else {}
     state = {"rows": rows, "new": [], "size": 0}
@@ -127,7 +171,7 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
     started = pd.Timestamp.now(tz="UTC")
 
     def save():  # keep what's done if it is interrupted
-        if state["new"]:
+        if state["new"] or state.get("moved"):
             state["rows"] = pd.concat([state["rows"], pd.DataFrame(state["new"])],
                                       ignore_index=True)
             state["new"] = []
@@ -155,8 +199,16 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                 filings = None
             complete = filings is not None
             for f in filings or []:
-                if f.accession in have:
-                    continue
+                holder = have.get(f.accession)
+                if holder is not None:
+                    # Held already. But a report two companies filed jointly (Southern
+                    # Company with the gas company it bought) goes to the one whose
+                    # shares still trade, not to whichever was asked first.
+                    if holder == f.cik or not stopped(holder, f.filed) \
+                            or stopped(f.cik, f.filed):
+                        continue
+                    state["rows"] = state["rows"][state["rows"]["accession"] != f.accession]
+                    state["moved"] = state.get("moved", 0) + 1
                 path = raw_path(root, f.cik, f.accession)
                 if not path.exists():
                     try:
@@ -171,12 +223,12 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                         out.write(body)
                     os.replace(tmp, path)
                 in_a_row = 0
-                have.add(f.accession)
+                have[f.accession] = f.cik
                 state["size"] += path.stat().st_size
                 state["new"].append(
                     {"ticker": company.ticker, "cik": f.cik, "accession": f.accession,
                      "form": f.form, "filed": f.filed, "period": f.period,
-                     "document": f.document, "bytes": path.stat().st_size})
+                     "document": f.document, "bytes": path.stat().st_size, "filer": f.cik})
             if complete:
                 in_a_row = 0
                 listed[str(company.cik)] = {
@@ -188,6 +240,322 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                 progress(n, len(todo), len(state["rows"]), state["size"])
     return {"companies": len(todo), "reports": len(state["rows"]), "new_bytes": state["size"],
             "failed": failed}
+
+
+# ------------------------------------------------- reports under an earlier number
+#
+# A company that reorganises (a new holding company, a merger of equals) registers
+# with the SEC afresh, and its earlier reports stay under the old number. The data
+# vendor lists only the number in use today. But the fundamentals record the day each
+# annual report was filed, and the SEC publishes a list of every filing by day: a
+# registrant that filed its annual report on those same days, year after year, is
+# the company under its earlier number.
+
+
+def forms(root: Path, edgar: Edgar, since: str = FULL_SINCE, today=None,
+          progress=None) -> pd.DataFrame:
+    """Every annual report filed with the SEC since `since`, by anyone: cik, name,
+    form, filed, accession. The kinds that aren't read (OTHER_ANNUAL) are listed
+    too, to know that a company filed one. Kept in <filings dir>/forms.parquet a
+    quarter at a time; a quarter is asked for again only until it has ended and
+    settled."""
+    today = pd.Timestamp(today or pd.Timestamp.now().date())
+    kinds = sorted({*ANNUAL, *OTHER_ANNUAL})
+    file, state_file = root / "forms.parquet", root / "forms.json"
+    columns = ["cik", "name", "form", "filed", "accession", "quarter"]
+    state = json.loads(state_file.read_text()) if state_file.exists() else {}
+    if not isinstance(state, dict) or state.get("forms") != kinds or not file.exists():
+        state = {"forms": kinds, "final": []}  # a different list of kinds: start again
+        held = pd.DataFrame(columns=columns)
+    else:
+        held = pd.read_parquet(file)
+    final = set(state["final"])
+    wanted = [str(p) for p in pd.period_range(pd.Timestamp(since), today, freq="Q")]
+    todo = [q for q in wanted if q not in final]
+    fresh = []
+    for n, quarter in enumerate(todo, start=1):
+        period = pd.Period(quarter, freq="Q")
+        rows = edgar.quarter(period.year, period.quarter, kinds)
+        fresh.append(pd.DataFrame(rows, columns=columns[:-1]).assign(quarter=quarter))
+        if (today - period.end_time.normalize()).days > SETTLED_DAYS:
+            final.add(quarter)
+        if progress:
+            progress(n, len(todo))
+    if fresh:
+        held = pd.concat([held[~held["quarter"].isin(todo)], *fresh], ignore_index=True)
+        held["cik"] = held["cik"].astype("int64")
+        root.mkdir(parents=True, exist_ok=True)
+        tmp = root / "forms.parquet.tmp"
+        held.to_parquet(tmp, index=False)
+        os.replace(tmp, file)
+        state_file.write_text(json.dumps({"forms": kinds, "final": sorted(final)}))
+    return held[held["filed"] >= since].drop(columns="quarter").reset_index(drop=True)
+
+
+def annual_dates(data: Dataset, since: str = FULL_SINCE) -> pd.DataFrame:
+    """The day each company's annual report was filed, as the fundamentals have it:
+    ticker, filed."""
+    return data.query(
+        "SELECT DISTINCT ticker, CAST(date AS VARCHAR) AS filed FROM fundamentals "
+        "WHERE dimension = 'ARY' AND date >= $since ORDER BY ticker, filed",
+        {"since": pd.Timestamp(since).date()})
+
+
+_ENDINGS = frozenset("""inc incorporated corp corporation co company companies ltd limited plc
+lp llc sa nv ag se holdings holding group trust the of and new""".split())
+_COMMON = frozenset("""international technologies technology pharmaceuticals pharmaceutical
+therapeutics financial bancorp bancshares bank industries energy resources communications
+systems partners capital global first american national united general services solutions
+sciences medical health healthcare products materials networks software""".split())
+
+
+def _name_words(name: str) -> list[str]:
+    """A company's name as words, without legal endings or the SEC's state marks
+    ("/DE/")."""
+    name = name.lower().replace("\\", "/").split("/")[0].replace("'", "").replace(".", "")
+    words = "".join(c if c.isalnum() else " " for c in name).split()
+    while words and words[-1] in _ENDINGS:
+        words.pop()
+    return [w for w in words if w != "the"]
+
+
+def names_alike(a: str, b: str) -> str:
+    """How far two names could be one company's. "same": run together, one is the
+    other or begins with it ("EXXONMOBIL HOLDINGS CORP" and "EXXON MOBIL CORP",
+    "WALGREENS BOOTS ALLIANCE" and "WALGREEN CO"). "word": they share their first
+    word, and it isn't one that many names have ("NORTHWEST BANCSHARES" and "NORTHWEST
+    BANCORP"; but so do Eagle Nuclear Energy and Eagle Financial Services). "": neither
+    ("TRANE TECHNOLOGIES" and "TESSERA TECHNOLOGIES"; "ALPHABET INC" and "Google Inc.",
+    though those are one company)."""
+    first, second = _name_words(a), _name_words(b)
+    a, b = "".join(first), "".join(second)
+    if min(len(a), len(b)) >= 5 and (a.startswith(b) or b.startswith(a)):
+        return "same"
+    own = [[w for w in words if w not in _COMMON] for words in (first, second)]
+    if own[0] and own[1] and own[0][0] == own[1][0] and len(own[0][0]) >= 5:
+        return "word"
+    return ""
+
+
+def earlier(universe: pd.DataFrame, annual: pd.DataFrame, filed: pd.DataFrame) -> pd.DataFrame:
+    """The SEC numbers companies may have filed their annual reports under before
+    the one they have today. `universe` has ticker, cik and name; `annual` the days
+    the fundamentals say each ticker's annual reports were filed; `filed` every
+    annual report the SEC took (forms()). Returns ticker, cik, filer, name, first,
+    last, reports (how many of its filing days matched), missing (how many of the
+    company's days in those years had nothing under its own number) and by.
+
+    A day is missing when the company's own number filed no annual report of any
+    kind on it. Another registrant is a candidate when it filed on at least
+    MIN_EARLIER of the missing days, on MATCHED of them in the years it covers, and
+    filed little else in those years. With the company's name it is taken (by
+    "name"); sharing only the name's first word, it needs WORD_EARLIER days. With
+    another name (Google, for Alphabet) it needs SURE_EARLIER days and is only
+    proposed (by "dates"): companies that file on the last day allowed share their
+    days with many others, so confirm() looks for the name in the company's own
+    report. A number that is some other company's today is never taken."""
+    taken = set(universe["cik"].astype("int64"))
+    filed = filed[["cik", "name", "form", "filed"]].drop_duplicates()
+    of_own = {int(cik): set(part["filed"]) for cik, part in filed.groupby("cik")}
+    read = filed[filed["form"].isin(ANNUAL)]
+    on_day = {day: part["cik"].tolist() for day, part in read.groupby("filed")}
+    of_filer = {int(cik): sorted(set(part["filed"])) for cik, part in read.groupby("cik")}
+    names = read.groupby("cik")["name"].agg(lambda s: sorted(set(s)))
+    known = annual.groupby("ticker")["filed"].apply(lambda s: sorted(set(s)))
+    rows = []
+    for company in universe.itertuples():
+        own = of_own.get(int(company.cik), set())
+        lost = [day for day in known.get(company.ticker, ()) if day not in own]
+        if len(lost) < MIN_EARLIER:
+            continue
+        seen: dict[int, set[str]] = {}
+        for day in lost:
+            for cik in on_day.get(day, ()):
+                if cik not in taken:
+                    seen.setdefault(int(cik), set()).add(day)
+        for filer, days in seen.items():
+            if len(days) < MIN_EARLIER:
+                continue
+            first, last = min(days), max(days)
+            missing = sum(first <= day <= last for day in lost)
+            theirs = sum(first <= day <= last for day in of_filer[filer])
+            if len(days) < MATCHED * missing or len(days) < MATCHED * theirs:
+                continue
+            alike = {names_alike(company.name, name) for name in names[filer]}
+            named = "same" in alike or ("word" in alike and len(days) >= WORD_EARLIER)
+            if named or len(days) >= SURE_EARLIER:
+                rows.append({"ticker": company.ticker, "cik": int(company.cik), "filer": filer,
+                             "name": names[filer][-1], "first": first, "last": last,
+                             "reports": len(days), "missing": missing,
+                             "by": "name" if named else "dates"})
+    found = pd.DataFrame(rows, columns=["ticker", "cik", "filer", "name", "first", "last",
+                                        "reports", "missing", "by"])
+    return found.sort_values(["ticker", "reports"], ascending=[True, False], ignore_index=True)
+
+
+def confirm(root: Path, found: pd.DataFrame, said=None) -> pd.DataFrame:
+    """Keep the candidates of earlier() that hold up. One with a name like the
+    company's does. One with another name must be named in the first annual report
+    the company filed under its own number, which is read for it: Alphabet's first
+    report says "Google" throughout, and no report of Teva's says "Pharmos". Where
+    two candidates cover the same years, the one matching more days is kept, and
+    of two that match as many, the one with the company's name, then the plainer
+    name (Apache Corp before Apache Offshore Investment Partnership).
+
+    `said(cik)` gives that report's sections as corpus.parts() does (words, risk,
+    mdna), or None if the company has none; by default it is read from the corpus
+    at `root`."""
+    held = index(root)
+
+    def first_report(cik: int):
+        own = held[(held["cik"] == cik) & (held["filer"] == cik)].sort_values("filed")
+        if own.empty:
+            return None
+        row = own.iloc[0]
+        return patiently(lambda: parts(root, cik, row["accession"]))
+
+    def spoken(report: dict, name: str) -> bool:
+        """Whether a report uses a name: each of its distinctive words twice or more
+        ("Aaron's" counts for Aarons), or the whole name as a phrase in the risk
+        factors or discussion ("I.D. Systems", whose words are all common ones)."""
+        every = _name_words(name)
+        own = [w for w in every if w not in _COMMON and len(w) >= 4]
+        used = report["words"]
+        if own and all(max(used.get(w, 0), used.get(w.removesuffix("s"), 0)) >= 2 for w in own):
+            return True
+        text = " ".join(_name_words(report.get("risk", "") + " " + report.get("mdna", "")))
+        phrase = " ".join(every)
+        return len(phrase) >= 6 and f" {phrase} " in f" {text} "
+
+    said = said or first_report
+    reports: dict[int, dict | None] = {}
+    order = found.assign(
+        _named=(found["by"] != "name").astype(int),
+        _plain=found["name"].map(lambda name: len(_name_words(name)))).sort_values(
+        ["cik", "reports", "_named", "_plain", "filer"],
+        ascending=[True, False, True, True, True])
+    kept, spans = [], {}
+    for link in order.itertuples():
+        if link.by != "name":
+            if link.cik not in reports:
+                reports[link.cik] = said(link.cik)
+            if not reports[link.cik] or not spoken(reports[link.cik], link.name):
+                continue
+        if any(link.first <= last and first <= link.last for first, last in spans.get(link.cik, ())):
+            continue  # those years already have an earlier number
+        spans.setdefault(link.cik, []).append((link.first, link.last))
+        kept.append({column: getattr(link, column) for column in found.columns})
+    return pd.DataFrame(kept, columns=list(found.columns))
+
+
+def fetch_earlier(root: Path, found: pd.DataFrame, edgar: Edgar, since: str = FULL_SINCE,
+                  progress=None, max_failures: int = MAX_FAILURES_IN_A_ROW) -> dict:
+    """Download the annual reports each company filed under an earlier SEC number
+    (`found`, from confirm()), and keep them as the company's own: under its number
+    of today, with the number they were filed under beside them."""
+    rows = index(root)
+    have = set(rows["accession"])
+    new, failed, in_a_row, size, added = [], [], 0, 0, 0
+
+    def save():
+        nonlocal rows, new
+        if new:
+            rows = pd.concat([rows, pd.DataFrame(new)], ignore_index=True)
+            new = []
+            _save_index(root, rows)
+
+    def trouble(what: str) -> None:
+        nonlocal in_a_row
+        failed.append(what)
+        in_a_row += 1
+        if in_a_row >= max_failures:
+            save()
+            raise EdgarError(f"stopped after {in_a_row} requests in a row failed, the last: "
+                             f"{what[:200]}. What was fetched is kept; run it again later.")
+
+    for n, link in enumerate(found.itertuples(), start=1):
+        try:
+            filings = [f for f in edgar.filings(link.filer, ANNUAL, since)
+                       if link.first <= f.filed <= link.last and f.accession not in have]
+        except Exception as exc:
+            trouble(f"{link.ticker} (as {link.filer}): {exc}")
+            filings = []
+        for f in filings:
+            path = raw_path(root, link.cik, f.accession)
+            if not path.exists():
+                try:
+                    body = edgar.document(f)
+                except Exception as exc:
+                    trouble(f"{link.ticker} {f.accession}: {exc}")
+                    continue
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_suffix(".tmp")
+                with gzip.open(tmp, "wb", compresslevel=6) as out:
+                    out.write(body)
+                os.replace(tmp, path)
+            in_a_row = 0
+            have.add(f.accession)
+            size += path.stat().st_size
+            added += 1
+            new.append({"ticker": link.ticker, "cik": int(link.cik), "accession": f.accession,
+                        "form": f.form, "filed": f.filed, "period": f.period,
+                        "document": f.document, "bytes": path.stat().st_size,
+                        "filer": int(link.filer)})
+        if n % 10 == 0 or n == len(found):
+            save()
+            if progress:
+                progress(n, len(found), len(rows), size)
+    save()
+    return {"companies": int(found["cik"].nunique()) if len(found) else 0, "added": added,
+            "reports": len(rows), "new_bytes": size, "failed": failed}
+
+
+def mend(root: Path, universe: pd.DataFrame, annual: pd.DataFrame, edgar: Edgar,
+         since: str = FULL_SINCE, today=None, progress=None) -> dict:
+    """Find the companies whose earlier annual reports sit under another SEC number,
+    and fetch those reports. The numbers found are kept in <filings dir>/earlier.json."""
+    filed = forms(root, edgar, since, today)
+    found = confirm(root, earlier(universe, annual, filed))
+    done = fetch_earlier(root, found, edgar, since, progress)
+    (root / "earlier.json").write_text(json.dumps(
+        {"at": pd.Timestamp.now(tz="UTC").isoformat(timespec="seconds"),
+         "found": found.to_dict("records")}, indent=1))
+    return {**done, "found": found}
+
+
+def earlier_found(root: Path) -> pd.DataFrame:
+    """The earlier numbers found the last time mend() ran."""
+    try:
+        return pd.DataFrame(json.loads((root / "earlier.json").read_text())["found"])
+    except (OSError, ValueError, KeyError):
+        return pd.DataFrame()
+
+
+def coverage(root: Path, universe: pd.DataFrame, annual: pd.DataFrame) -> dict:
+    """Of the days the fundamentals say each company filed an annual report, how many
+    have a report held (filed that day or within a week of it), and how many the
+    SEC's list explains otherwise: a kind of report that isn't read."""
+    held = index(root)
+    days = held.groupby("cik")["filed"].agg(lambda s: sorted(pd.to_datetime(s)))
+    listed = root / "forms.parquet"
+    other = {}
+    if listed.exists():
+        table = pd.read_parquet(listed, columns=["cik", "form", "filed"])
+        table = table[table["form"].isin(OTHER_ANNUAL)]
+        other = table.groupby("cik")["filed"].agg(set).to_dict()
+    known = annual.groupby("ticker")["filed"].agg(sorted)
+    total = have = unread = 0
+    week = pd.Timedelta(days=7)
+    for company in universe.itertuples():
+        got = days.get(company.cik, [])
+        for day in known.get(company.ticker, ()):
+            total += 1
+            when = pd.Timestamp(day)
+            if any(abs(when - d) <= week for d in got):
+                have += 1
+            elif day in other.get(company.cik, ()):
+                unread += 1
+    return {"known": total, "held": have, "unread": unread}
 
 
 def _listing(entry) -> tuple[pd.Timestamp | None, str]:
@@ -230,7 +598,7 @@ def _measure_company(job) -> list[dict]:
     out, before, before_period = [], None, None
     for r in reports:  # oldest first
         try:
-            p = parts(root, r["cik"], r["accession"])
+            p = patiently(lambda r=r: parts(root, r["cik"], r["accession"]))
         except Exception as exc:
             out.append({**r, "error": f"{type(exc).__name__}: {exc}"})
             before = None
@@ -250,10 +618,12 @@ def _measure_company(job) -> list[dict]:
 
 def measure(root: Path, data_dir: Path, workers: int | None = None, progress=None) -> pd.DataFrame:
     """Compare every report held with the same company's previous one, and save the
-    result as <data dir>/filings/changes.parquet."""
+    result as <data dir>/filings/changes.parquet. If more than MAX_UNREADABLE of the
+    reports can't be read (the NAS has stopped answering), nothing is saved: a ValueError."""
     rows = index(root).sort_values(["cik", "period", "filed"])
     jobs = [(str(root), group.to_dict("records")) for _, group in rows.groupby("cik")]
-    workers = workers if workers is not None else max(1, min((os.cpu_count() or 2) - 2, 12))
+    # Few at once: the NAS serves small files no faster to more, and drops when pressed.
+    workers = workers if workers is not None else max(1, min((os.cpu_count() or 2) - 2, 4))
     results, done = [], 0
     if workers <= 1 or len(jobs) <= 1:
         for job in jobs:
@@ -269,6 +639,12 @@ def measure(root: Path, data_dir: Path, workers: int | None = None, progress=Non
                 if progress and done % 20 == 0:
                     progress(done, len(jobs))
     table = pd.DataFrame(results)
+    unread = table[table["error"].notna()] if "error" in table else table.head(0)
+    if len(unread) > MAX_UNREADABLE * len(table):
+        raise ValueError(
+            f"{len(unread):,} of {len(table):,} reports couldn't be read, so the measurements "
+            f"are left as they were. Is the NAS answering? The first: {unread['ticker'].iloc[0]} "
+            f"{unread['accession'].iloc[0]}: {unread['error'].iloc[0][:120]}")
     for column in ("words", "risk_words", "mdna_words", *measures.MEASURES):
         if column not in table:
             table[column] = float("nan")

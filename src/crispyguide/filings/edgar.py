@@ -15,6 +15,7 @@ import requests
 
 SUBMISSIONS = "https://data.sec.gov/submissions"
 ARCHIVES = "https://www.sec.gov/Archives/edgar/data"
+QUARTERS = "https://www.sec.gov/Archives/edgar/full-index"  # every filing, a file a quarter
 PAUSE = 0.2  # seconds between requests: half the SEC's limit
 RETRY_AFTER = (2, 5, 15, 60)  # seconds, when the SEC says slow down or has a hiccup
 ANNUAL = ("10-K", "10-K405", "10-KSB", "10-KT")  # annual reports, under their past names
@@ -103,3 +104,28 @@ class Edgar:
 
     def document(self, filing: Filing) -> bytes:
         return self._get(filing.url).content
+
+    def quarter(self, year: int, quarter: int, forms=ANNUAL) -> list[dict]:
+        """Every filing of the given forms the SEC took in one quarter, from its
+        index of all filings: cik, name, form, filed, accession. This is how a
+        report is found when the company's SEC number isn't known."""
+        import gzip
+
+        body = self._get(f"{QUARTERS}/{int(year)}/QTR{int(quarter)}/master.gz").content
+        try:
+            body = gzip.decompress(body)
+        except OSError:
+            pass  # unpacked on the way here
+        found = []
+        for line in body.decode("latin-1").splitlines():
+            # CIK|Company Name|Form Type|Date Filed|edgar/data/CIK/ACCESSION.txt
+            try:
+                rest, form, filed, path = line.rsplit("|", 3)
+                cik, name = rest.split("|", 1)
+                cik = int(cik)
+            except ValueError:
+                continue  # the heading
+            if form in forms:
+                found.append({"cik": cik, "name": name.strip(), "form": form, "filed": filed,
+                              "accession": path.rsplit("/", 1)[-1].removesuffix(".txt")})
+        return found
