@@ -954,6 +954,13 @@ def cmd_filings(settings, args) -> int:
                   f"{meta['reports']:,} reports, built {meta['built_at'][:16]}")
         except ValueError as exc:
             print(f"customers named: {exc}")
+        from .filings import quarterly
+
+        held_quarters = corpus.index(quarterly.folder(root))
+        counted = quarterly.status(settings.data_dir)["themes"]
+        print(f"quarterly reports held: {len(held_quarters):,}"
+              + (f"; risks they added counted by theme to {counted['latest']}" if counted
+                 else "; not yet read on this server (`cg filings quarterly --build`)"))
         return 0
     data = Dataset(settings.lake)
     if args.action == "fetch":
