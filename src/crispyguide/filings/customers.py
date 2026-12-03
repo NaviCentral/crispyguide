@@ -944,8 +944,10 @@ def describe(held: Customers, ticker: str, names: pd.Series | None = None) -> li
                         f"{int(y)} {v:g}%" for y, v in given.items()))
     by = found["named_by"]
     if len(by):
-        lines.append(f"Named as a large customer in {by['ticker'].nunique():,} other companies' "
-                     "latest reports: " + "; ".join(
+        count = by["ticker"].nunique()
+        lines.append("Named as a large customer in " + (
+            "1 other company's latest report: " if count == 1 else
+            f"{count:,} other companies' latest reports: ") + "; ".join(
                          f"{called(r.ticker)}, {_share(r.share)} of its revenue"
                          for r in by.head(15).itertuples()) + ".")
     return lines

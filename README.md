@@ -407,22 +407,87 @@ its price: 4,072 companies (`cg filings kinship`, and the tab's third page).
 - **Who names whom.** Another company's name in a report is a lender, a
   customer, a supplier, a rival or a partner. The names are read from the
   reports as written, because capital letters are what tell Waste Management
-  from waste management. A name counts where it is written as one and is not
-  part of a longer name ("Vertex Pharmaceuticals" is not Vertex Inc). A name
-  made of ordinary words counts only with its legal ending ("Root, Inc.").
+  from waste management: from the risk factors, the discussion and the
+  description of the business, where most customers and competitors are
+  named. A name counts where it is written as one and is not part of a longer
+  name ("Vertex Pharmaceuticals" is not Vertex Inc). A name made of ordinary
+  words counts only with its legal ending ("Root, Inc.").
 
-Of 7,960 links, 5,047 are sure: the name has several words, or the report
-writes it out somewhere. The other 2,913 rest on one word alone and are shown
+Of 17,713 links, 12,250 are sure: the name has several words, or the report
+writes it out somewhere. The other 5,463 rest on one word alone and are shown
 apart, because nothing in the wording tells them from something else. Chevron
-is named for sure in 6 reports; 160 more use the word, and in most of those it
+is named for sure in 14 reports; 187 more use the word, and in most of those it
 is the Chevron doctrine, which the Supreme Court overruled in 2024.
 
-Named for sure in the most reports: the banks, Bank of America (229),
-JPMorgan Chase (220) and Goldman Sachs (89), and the drug makers (Bristol Myers
-Squibb 101, Eli Lilly 88, Johnson & Johnson 79, Merck 72). Myriad Genetics (66) and Wayfair
-(44) are high on the list because Supreme Court cases carry their names. Both
-lists are a sample: most customers and competitors are named in the
-description of the business, which isn't read.
+Named for sure in the most reports: the banks, Bank of America (278),
+JPMorgan Chase (245) and Goldman Sachs (139), and the drug makers (Bristol Myers
+Squibb 193, Eli Lilly 190, Johnson & Johnson 180, Merck 144, Pfizer 132).
+Myriad Genetics (73) is high on the list because a Supreme Court case carries
+its name. Before the description of the business was read there were 7,960
+links; it more than doubled them.
+
+**Who sells to whom** (`cg filings customers`, and the tab's fourth page). A
+company must say which customers bring in 10% or more of its revenue, and many
+name them: "Sales to Walmart Inc. accounted for 26% of net sales." Every annual
+report since 2006 is read for those sentences, wherever in the report they are,
+and the companies the models could rank are found in them, with the share of
+revenue the sentence gives each:
+
+- A customer is looked for under every name it has filed under (Wal-Mart
+  Stores until 2018, then Walmart), the short names the report gives it
+  ('General Motors Company ("GM")', then "GM"), the first word of a name it
+  writes out in full (Ford Motor Company, then Ford), and its first word alone
+  where no other listed company's name starts with it (Costco). A name two
+  companies have used goes to the one listed when the report was filed: Dell
+  is Dell Inc. in 2010 and Dell Technologies in 2020.
+- A name that companies also write as an ordinary word (Target, Regions, Under
+  Armour's "Under") counts only where the report writes it out with its legal
+  ending somewhere ("Target Corporation") or lists it beside another customer.
+  How ordinary a word is comes from the reports themselves: how often the
+  latest descriptions of the business write it in small letters.
+- A share goes to the company the sentence gives it to: "Ford accounted for 12%";
+  "Amazon.com, Inc. and Wal-Mart, Inc. accounted for 11% and 9%,
+  respectively"; the latest year's of "17%, 15% and 13% in 2025, 2024 and
+  2023". Where several customers have one share between them ("Walmart, Target
+  and Amazon, in the aggregate, accounted for 42%"), or the share is of a
+  group ("our five largest customers accounted for 80%"), none is given. A
+  threshold ("10% or more") and a change ("an increase of 8%") are not shares.
+- Not counted: a company bought ("the acquisition of Xilinx"), one whose products
+  are what is sold ("sales of Microsoft products", for a reseller), one paid
+  ("we pay Marriott a management fee"), a source ("according to IMS Health"),
+  and private, foreign and government customers, which have no stock to rank.
+
+Of 80,518 reports, 11,913 from 2,342 companies name such a customer: 18,159
+links, 11,044 with a share. Read through, a random 45 of them were about four in
+five right. The wrong ones are mostly a name that is also a place or a word
+(the Huron shale play, the city of Tyler) or a link that is not a sale (Costco
+members buying a partner's insurance), and each link shows the sentence it came
+from. The companies' own supply chains are not here: reports name suppliers
+rarely and loosely, so the sentences that may are kept but not used.
+
+Named as a large customer in the most companies' latest reports: Walmart (62,
+typically 18% of the company's revenue), Amazon (42, 15%), the three drug
+wholesalers Cencora (18), Cardinal Health (16) and McKesson (16), Lowe's (14),
+GM and Home Depot (13 each), Exxon and Boeing (12 each), and Apple (11, typically
+50%). Walmart's typical share of a supplier's revenue has stayed between 15% and
+18% since 2006; Smucker's rose from 18% in 2006 to 34% in 2026. Apple's suppliers
+grew more dependent on it: Cirrus Logic from 80% of its revenue in 2014 to 91%,
+Skyworks from 47% in 2018 to 69% in 2024 (61% in 2026), Qorvo from 34% in 2017 to
+50%. The most dependent are mostly drug developers living on one partner's
+collaboration payments, and companies spun out of or built around one customer
+(Hess Midstream, 97% from Chevron; Symbotic, 87% from Walmart).
+
+**Does a supplier's stock follow its customers'?** Research on the 1980s and
+1990s found that it did, a month later, because investors were slow to see the
+link. On the test bench, the stocks whose named customers rose most in a month
+(the top fifth, against the others with named customers) did 2.0% a year better
+the next month (t 1.1, 249 months from 2006): +2.8% in the first half, +1.3% in
+the second. Chance gives a t that large three times in ten. Mid-sized companies
+showed +8% (t 3.1), but that is one of three size groups looked at after the
+fact. The stocks whose customers fell most did no worse than the rest (-0.3%,
+t -0.2), and a third or more of revenue from named customers went with 1.5% a
+year less (t -1.4). Neither is a finding. The two measures stay on the Study tab
+(`cus_return_1m`, `cus_share`) and are on trial as model inputs.
 
 **On the Portfolio tab**, the same arithmetic says how many separate bets an
 account's holdings amount to: how many unrelated holdings of equal risk would
@@ -436,6 +501,8 @@ cg links show XOM              # one stock: what it trades like, moves with, res
 cg links driver oil            # the stocks that rise and fall most with oil
 cg filings kinship             # reading like another sector; named in the most reports
 cg filings kinship NVDA        # one company: who reads like it, whom it names, who names it
+cg filings customers           # the most named customers, and the most dependent suppliers
+cg filings customers SWKS      # one company: its customers' shares over the years, the sentences
 ```
 
 ### Letting the machine look
@@ -526,9 +593,10 @@ large companies, with a chart of when the gap opened and closed and the stocks
 meeting the condition now. A month counts only when at least five stocks met
 the condition and five didn't.
 
-A condition can use 48 measures, each as it was known at the month end: the
+A condition can use 50 measures, each as it was known at the month end: the
 models' 21 inputs in their own units, the signals on trial (insider trades,
-annual-report changes, earnings, share issuance, short interest, red flags),
+annual-report changes, earnings, share issuance, short interest, red flags,
+customers),
 the sector, size and price, and where the averaged model ranked the stock.
 `cg study measures`, or the tab's third page, lists them with the month each
 begins. Comparisons are joined with `and`, `or` and `not`, and `20%` means 0.2.
@@ -918,19 +986,26 @@ cg filings study --by-size   # the same, for small, mid-sized and large companie
 ```
 
 The pages under [What companies are saying](#what-companies-are-saying) and the
-report half of [How things are connected](#how-things-are-connected) need four
+report half of [How things are connected](#how-things-are-connected) need five
 more steps on the server after those, in this order:
 
 ```
 cg filings index             # every report's text, and what is newly said, into data/filings
 cg filings themes --build    # sort the newly said passages into themes
 cg filings themes --name     # title them with Claude (needs ANTHROPIC_API_KEY; costs money)
+cg filings customers --build # each report's business description and customer sentences
 cg filings kinship --build   # who reads alike, and who names whom
 ```
 
+`customers --build` reads every report once from the NAS (all 80,518 took 24
+minutes) and keeps its description of the business and the sentences that may
+name a customer on the server's disk (645 MB, `data/filings/business/`); after
+that only new reports are read, and finding the links again takes about three
+minutes. The links go into the lake as `customer_links`.
+
 **Once a month, all of it.** `cg filings refresh` runs every step in order:
 fetch (with the reports under earlier SEC numbers, below), embed, measure,
-index, themes, names, kinship. The scheduler runs it once a month in a process
+index, themes, names, customers, kinship. The scheduler runs it once a month in a process
 of its own, after the day's other work, and writes what it did to
 `data/filings/refresh.log`; `cg filings status` says when it last finished. A
 step that fails stops the run and is recorded, and the scheduler tries again
@@ -1320,7 +1395,7 @@ strategies do: Screener, Backtest, trade lists and Ask.
 model once more with it added, and reports the month-by-month difference in ranking
 skill (`What the ... signals would add`), but the models that rank stocks don't
 use it until it has shown it helps. The three-month model gets the same test
-against three-month returns, a fairer one for signals that play out slowly. Six
+against three-month returns, a fairer one for signals that play out slowly. Seven
 groups are on trial; none has earned its place:
 
 | Group | What it is | XGBoost's mean IC with it | Without | Months | t of the gain | t for the three-month model |
@@ -1331,6 +1406,7 @@ groups are on trial; none has earned its place:
 | Issuance | Growth in shares outstanding over one and three years, splits taken out | 0.042 | 0.042 | 310 | 0.4 | 0.8 |
 | Flags | Red-flag disclosures in the past year ([Red flags](#red-flags)) | 0.027 | 0.035 | 255 | -1.3 | -0.2 |
 | Short | Short interest from FINRA ([Short interest](#short-interest-finra)) | 0.042 | 0.047 | 106 | -0.9 | -0.9 |
+| Customers | The named large customers' latest month, weighted by their shares of revenue; the share they bring in ([Who sells to whom](#how-things-are-connected)) | not yet trained with | | | | |
 
 Issuance shows why the test is "what does it add" and not "does it work". Ranked
 by it alone, the stocks that issued the most shares lagged those that bought the
@@ -1605,6 +1681,7 @@ updated in place whenever its instructions or tools change in
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
+| `cg filings customers [TICKER] [--build]` | Who sells to whom: the large customers reports name, their shares of revenue over the years, and the suppliers that depend on a company |
 | `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
