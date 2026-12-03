@@ -27,8 +27,9 @@ Where it is going, in order:
    history, with market-wide totals of insider trades, short interest, share
    issuance and warnings, and whatever is furthest from normal
    ([What is changing](#what-is-changing)).
-3. **What companies are saying.** How often a phrase or an idea appears in
-   annual reports over the years, and which newly added risks are spreading.
+3. **What companies are saying.** Built: how many companies' annual reports
+   use a phrase, year by year, and which newly written risks are spreading
+   ([What companies are saying](#what-companies-are-saying)).
 4. **How things are connected.** Built: stocks that move together, what each
    responds to among rates, credit, oil, gold and the dollar, and companies
    whose reports read alike or name each other
@@ -252,6 +253,82 @@ cg market show warned --sector Energy       # one gauge: its history, and what f
 cg market list                              # the gauges and what they mean
 ```
 
+### What companies are saying
+
+The **Reports** tab (and `cg filings phrase`, `themes`, `theme`) reads the annual
+reports themselves: the risk factors and management's discussion of 79,362
+reports from 7,779 companies, 2006 to now. They are kept in an index on the
+server, so a search takes a few seconds and needs no NAS.
+
+**A phrase over the years.** How many companies' reports use a word or a
+phrase, each filing year, by sector, who used it first, and who added or
+dropped it in their latest report. Whole words, in order; `tariff*` also finds
+tariffs. Of the companies filing each year (3,535 so far in 2026):
+
+| Phrase | 2016 | 2023 | 2025 | 2026 | |
+|---|---|---|---|---|---|
+| tariff* | 33.5% | 58.2% | 79.8% | 89.1% | Real estate companies: 13% in 2023, 88% now |
+| artificial intelligence | 0.2% | 11.7% | 56.8% | 70.0% | Energy companies: 2% in 2023, 72% now |
+| supply chain | 30.4% | 78.0% | 77.2% | 78.8% | Doubled from 2019 to 2022, and stayed |
+| going concern | 17.3% | 19.3% | 16.9% | 17.2% | The peak was 19.6% in 2015; 29% of healthcare |
+| glp-1 | 0.1% | 0.3% | 1.8% | 2.2% | Consumer defensive companies: none in 2023, 8.6% now |
+
+Under the counts the page shows **the same idea in other words**: the newly
+written risk passages closest in meaning to the ones using the phrase, whether
+they use it or not.
+
+**Risks that are spreading.** A risk passage is newly said when nothing in the
+same company's report of the year before comes close to it in meaning (the
+comparison described under [Company filings](#company-filings)). There are
+1,249,808 such passages. They are sorted by meaning into 300 themes, and a
+theme's share is the companies adding to it in a year, of those whose report
+could be compared. "Usual" is the average of the five years before.
+
+| Spreading most in 2026 | Share | Usual | |
+|---|---|---|---|
+| Artificial intelligence: flawed or biased output | 28.5% | 7.6% | 1.8% in 2023 |
+| Tariffs and trade policy | 21.7% | 6.7% | 22.3% in 2025; the peak before that was 13.4% in 2019 |
+| Artificial intelligence: regulation and privacy | 19.6% | 5.7% | |
+| Tax law | 8.6% | 5.0% | 2.8% in 2025 |
+| A government shutdown | 5.4% | 3.1% | 6.1% in 2025 |
+| Digital assets | 3.0% | 1.0% | 64 of the 98 companies are financial |
+
+| Fading most | Share | Usual | Peak |
+|---|---|---|---|
+| Covid (five themes) | 0.2% to 1.6% | 8% to 18% | 2021 |
+| ESG scrutiny | 3.8% | 11.0% | 2023 |
+| The end of LIBOR | 0.1% | 5.6% | 2020 |
+| Russia and Ukraine | 2.4% | 7.9% | 2023 |
+| Climate change, physical risks | 3.4% | 8.7% | 2022 |
+| Inflation and interest rates | 2.8% | 7.0% | 2023 |
+
+For one theme the page gives its years, the passages most typical of it, who
+raised it first and which sectors are adding to it now.
+
+What to keep in mind:
+
+- **The themes are the computer's.** It names each by the words that set its
+  passages apart ("tariffs, trade policies, retaliatory, trade policy"); the
+  titles in the tables above are a reading of those. It splits where a person
+  wouldn't: two of the top three are both artificial intelligence. Read the
+  passages before trusting a name. Naming the themes with Claude would read
+  better and cost money, so it isn't done.
+- **Some reports have gaps.** The sections can't be found in every report: of
+  the 3,668 filed in 2026, 222 have next to no risk factors (under 2,000
+  characters found), 192 next to no discussion, and 125 neither. A phrase's
+  share is of the companies whose report has the section.
+- **Some companies are missing.** Reports are fetched under the SEC number the
+  data vendor lists today, so a company that has moved to a new number has no
+  history. Exxon Mobil, now listed under a holding company's number, is
+  absent. 210 of the 7,987 companies have no report at all.
+
+```
+cg filings phrase "tariff*"          # by year and sector, first users, added and dropped
+cg filings phrase "going concern" --section risk
+cg filings themes                    # the themes spreading most; --fading for the reverse
+cg filings theme 98                  # one theme: years, typical passages, first movers
+```
+
 ### How things are connected
 
 The **Connections** tab (and `cg links`) asks two things of the stocks ranked at
@@ -300,7 +377,37 @@ the airlines, and a typical week's rise in the 10-year yield with -2.2% to
 -2.6% for the homebuilders (t about -4). These describe the past three years,
 and they change.
 
-**In their own words** uses the annual reports instead ([below](#what-companies-are-saying)).
+**In their own words** uses each company's latest annual report instead of
+its price: 4,069 companies (`cg filings kinship`, and the tab's third page).
+
+- **Who reads alike.** Each report is reduced to the words that set it apart,
+  and two companies are alike as far as those overlap. A company's ten closest
+  are usually its industry: Nvidia's include AMD, Super Micro, Ambarella and
+  Monolithic Power; Waste Management's start with Waste Connections, Republic
+  Services and Casella. For 312 companies most of the ten are in another
+  sector: Cass Information Systems, classed with industrials, reads like a
+  financial company; Krispy Kreme, classed as consumer defensive, like the
+  consumer cyclical companies; Mammoth Energy Services, an industrial, like
+  the energy companies.
+- **Who names whom.** Another company's name in a report is a lender, a
+  customer, a supplier, a rival or a partner. The names are read from the
+  reports as written, because capital letters are what tell Waste Management
+  from waste management. A name counts where it is written as one and is not
+  part of a longer name ("Vertex Pharmaceuticals" is not Vertex Inc). A name
+  made of ordinary words counts only with its legal ending ("Root, Inc.").
+
+Of 7,915 links, 5,038 are sure: the name has several words, or the report
+writes it out somewhere. The other 2,877 rest on one word alone and are shown
+apart, because nothing in the wording tells them from something else. Chevron
+is named for sure in 6 reports; 160 more use the word, and in most of those it
+is the Chevron doctrine, which the Supreme Court overruled in 2024.
+
+Named for sure in the most reports: two banks, Bank of America (229) and
+JPMorgan Chase (219); then the drug makers (Bristol Myers Squibb 101, Eli
+Lilly 88, Johnson & Johnson 79, Merck 72). Myriad Genetics (66) and Wayfair
+(44) are high on the list because Supreme Court cases carry their names. Both
+lists are a sample: most customers and competitors are named in the
+description of the business, which isn't read.
 
 **On the Portfolio tab**, the same arithmetic says how many separate bets an
 account's holdings amount to: how many unrelated holdings of equal risk would
@@ -312,6 +419,8 @@ move together.
 cg links                       # unlike their sector, changed, groups, sector responses
 cg links show XOM              # one stock: what it trades like, moves with, responds to
 cg links driver oil            # the stocks that rise and fall most with oil
+cg filings kinship             # reading like another sector; named in the most reports
+cg filings kinship NVDA        # one company: who reads like it, whom it names, who names it
 ```
 
 ### Letting the machine look
@@ -792,6 +901,25 @@ cg filings embed      # on the GPU worker: what is new in each risk section, by 
 cg filings study      # did the companies that changed most do worse?
 cg filings study --by-size   # the same, for small, mid-sized and large companies
 ```
+
+The pages under [What companies are saying](#what-companies-are-saying) and the
+report half of [How things are connected](#how-things-are-connected) need three
+more steps on the server after those, in this order:
+
+```
+cg filings index             # every report's text, and what is newly said, into data/filings
+cg filings themes --build    # sort the newly said passages into themes
+cg filings kinship --build   # who reads alike, and who names whom
+```
+
+None of the filings steps runs on the daily schedule. `index` reads two small
+files for every report from the NAS, which serves about 45 of them a second
+however many workers ask, and whose mount drops for a minute or two under
+sustained reading: the whole corpus takes about 90 minutes. So it reads with
+few workers, tries a failed read again, stops rather than keep an index with
+more than 1% of the reports unread, and picks up where it stopped when run
+again. `themes --build` takes seconds and `kinship --build` about a minute
+(it reads each company's latest report from the NAS, for the capital letters).
 
 `cg filings fetch --universe pilot` keeps to the S&P 500 set, and `--since` sets
 the first filing date. A company fetched in full in the past five days, from a
@@ -1422,6 +1550,7 @@ updated in place whenever its instructions or tools change in
 | `cg ml train` / `cg ml status` | Train the ml-stocks models; show how they ranked |
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
+| `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |
