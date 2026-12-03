@@ -161,9 +161,11 @@ def raw_path(root: Path, cik: int, accession: str) -> Path:
 
 def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS_SINCE,
           limit: int | None = None, progress=None, relist_days: int = RELIST_DAYS,
-          max_failures: int = MAX_FAILURES_IN_A_ROW) -> dict:
+          max_failures: int = MAX_FAILURES_IN_A_ROW, forms=ANNUAL) -> dict:
     """Download every annual report since `since` for the companies in `universe`
-    that isn't on disk yet. `limit` stops after that many companies (to try it out).
+    that isn't on disk yet (or every report of the kinds in `forms`: the quarterly
+    corpus is fetched the same way, into a folder of its own). `limit` stops after
+    that many companies (to try it out).
 
     A company whose reports were all fetched in the past `relist_days`, from a
     start date at least as early as this one, isn't asked about again, so a run
@@ -211,7 +213,7 @@ def fetch(root: Path, universe: pd.DataFrame, edgar: Edgar, since: str = REPORTS
                  and covered <= since)
         if not fresh:
             try:
-                filings = edgar.filings(company.cik, ANNUAL, since)
+                filings = edgar.filings(company.cik, forms, since)
             except Exception as exc:  # one company's trouble shouldn't stop the rest
                 trouble(f"{company.ticker}: {exc}")
                 filings = None
@@ -467,10 +469,12 @@ def confirm(root: Path, found: pd.DataFrame, said=None) -> pd.DataFrame:
 
 
 def fetch_earlier(root: Path, found: pd.DataFrame, edgar: Edgar, since: str = FULL_SINCE,
-                  progress=None, max_failures: int = MAX_FAILURES_IN_A_ROW) -> dict:
-    """Download the annual reports each company filed under an earlier SEC number
-    (`found`, from confirm()), and keep them as the company's own: under its number
-    of today, with the number they were filed under beside them."""
+                  progress=None, max_failures: int = MAX_FAILURES_IN_A_ROW,
+                  forms=ANNUAL) -> dict:
+    """Download the annual reports (or the kinds in `forms`) each company filed under
+    an earlier SEC number (`found`, from confirm()), and keep them as the company's
+    own: under its number of today, with the number they were filed under beside
+    them."""
     rows = index(root)
     have = set(rows["accession"])
     new, failed, in_a_row, size, added = [], [], 0, 0, 0
@@ -493,7 +497,7 @@ def fetch_earlier(root: Path, found: pd.DataFrame, edgar: Edgar, since: str = FU
 
     for n, link in enumerate(found.itertuples(), start=1):
         try:
-            filings = [f for f in edgar.filings(link.filer, ANNUAL, since)
+            filings = [f for f in edgar.filings(link.filer, forms, since)
                        if link.first <= f.filed <= link.last and f.accession not in have]
         except Exception as exc:
             trouble(f"{link.ticker} (as {link.filer}): {exc}")

@@ -19,6 +19,7 @@ QUARTERS = "https://www.sec.gov/Archives/edgar/full-index"  # every filing, a fi
 PAUSE = 0.2  # seconds between requests: half the SEC's limit
 RETRY_AFTER = (2, 5, 15, 60)  # seconds, when the SEC says slow down or has a hiccup
 ANNUAL = ("10-K", "10-K405", "10-KSB", "10-KT")  # annual reports, under their past names
+QUARTERLY = ("10-Q",)  # quarterly reports
 
 
 class EdgarError(RuntimeError):
@@ -55,6 +56,14 @@ class Edgar:
         self._pause, self._sleep, self._clock = pause, sleep, clock
         self._last = None
         self.requests = 0
+        self._listings: dict | None = None
+
+    def remembering(self) -> Edgar:
+        """Keep each company's list of annual and quarterly reports once asked for, so
+        a second question about it (the quarterly fetch after the annual one) costs no
+        request. For one run: a list kept is not asked for again."""
+        self._listings = {}
+        return self
 
     def _get(self, url: str):
         for wait in (*RETRY_AFTER, None):
@@ -86,6 +95,18 @@ class Edgar:
     def filings(self, cik: int, forms=ANNUAL, since: str | None = None) -> list[Filing]:
         """A company's filings of the given forms, oldest first. Amendments (10-K/A)
         aren't in ANNUAL: they correct a report rather than being the year's report."""
+        key = (int(cik), since)
+        if self._listings is not None and key in self._listings \
+                and set(forms) <= set(ANNUAL + QUARTERLY):
+            return sorted((f for f in self._listings[key] if f.form in forms),
+                          key=lambda f: (f.filed, f.accession))
+        kept = set(forms) | (set(ANNUAL + QUARTERLY) if self._listings is not None else set())
+        found = self._list(cik, kept, since)
+        if self._listings is not None:
+            self._listings[key] = found
+        return sorted((f for f in found if f.form in forms), key=lambda f: (f.filed, f.accession))
+
+    def _list(self, cik: int, forms, since: str | None) -> list[Filing]:
         first = self._get(f"{SUBMISSIONS}/CIK{int(cik):010d}.json").json()
         pages = [first["filings"]["recent"]]
         for extra in first["filings"].get("files", []):
@@ -100,7 +121,7 @@ class Edgar:
                 if form in forms and (not since or filed >= since):
                     found[accession] = Filing(int(cik), accession, form, filed, period or "",
                                               document or "")
-        return sorted(found.values(), key=lambda f: (f.filed, f.accession))
+        return list(found.values())
 
     def document(self, filing: Filing) -> bytes:
         return self._get(filing.url).content

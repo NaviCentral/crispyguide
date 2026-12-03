@@ -790,6 +790,33 @@ def _filings_customers(settings, args, data, known) -> int:
     return 0
 
 
+def _filings_quarterly(settings, args) -> int:
+    """The quarterly reports: fetch them, and what is held."""
+    from .filings import corpus, edgar, quarterly
+    from .research.data import Dataset
+
+    root = corpus.folder(settings)
+    if args.fetch:
+        data = Dataset(settings.lake)
+        universe = corpus.full_universe(data, corpus.FULL_SINCE)
+
+        def progress(n, total, reports, size):
+            print(f"  {n:,} of {total:,} companies asked; {reports:,} quarterly reports held, "
+                  f"{size / 1e9:.2f} GB new", flush=True)
+
+        client = edgar.Edgar(settings.sec_contact or "")
+        got = quarterly.fetch(root, universe, client, limit=args.limit, progress=progress)
+        print(f"{got['reports']:,} quarterly reports held ({got['added']:,} just added under "
+              f"earlier SEC numbers); {len(got['failed'])} problems; {client.requests:,} "
+              "requests to the SEC")
+        for line in got["failed"][:10]:
+            print("  " + line)
+    held = corpus.index(quarterly.folder(root))
+    print(f"quarterly reports held: {len(held):,} from {held['cik'].nunique():,} companies"
+          + (f", filed {held['filed'].min()} to {held['filed'].max()}" if len(held) else ""))
+    return 0
+
+
 @_research_command
 def cmd_filings(settings, args) -> int:
     from .filings import changes as measures
@@ -798,6 +825,8 @@ def cmd_filings(settings, args) -> int:
 
     if args.action in ("phrase", "themes", "theme", "kinship", "customers"):
         return _filings_trends(settings, args)
+    if args.action == "quarterly":
+        return _filings_quarterly(settings, args)
     if args.action == "refresh":
         from .filings import refresh
 
@@ -1696,6 +1725,12 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("ticker", nargs="?", help="one company; without it, the overview")
     a.add_argument("--build", action="store_true", help="work it out afresh from the index")
     a.add_argument("--top", type=int, default=25, help="rows in each list (default 25)")
+    a = actions.add_parser("quarterly", help="the quarterly reports (10-Q): fetch them, and "
+                                             "what is held")
+    a.add_argument("--fetch", action="store_true",
+                   help="download the quarterly reports not yet held (resumes; needs "
+                        "CG_SEC_CONTACT and the NAS)")
+    a.add_argument("--limit", type=int, metavar="N", help="with --fetch: the first N companies")
     a = actions.add_parser("customers", help="who sells to whom: the large customers annual "
                                              "reports name, and their shares of revenue")
     a.add_argument("ticker", nargs="?", help="one company; without it, the overview")

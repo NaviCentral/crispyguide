@@ -27,6 +27,14 @@ SECTIONS = {
     "mdna": ("7", ("7a", "8")),  # Management's Discussion, up to Market Risk or Financials
 }
 BUSINESS = ("1", ("1a", "1b", "2"))  # Business, up to Risk Factors (before 2005, Properties)
+# A quarterly report numbers its items afresh in each part. Part I: 1 Financial
+# Statements, 2 Management's Discussion, 3 Market Risk, 4 Controls. Part II: 1 Legal
+# Proceedings, 1A Risk Factors, then 2 to 6. Its own Item 2 is longer than Part II's.
+_QUARTER_ITEM = re.compile(r"(?im)^\s*item\s+(1a|1|2|3|4|5|6)\b\s*[.:–—-]?")
+QUARTERLY = {
+    "mdna": ("2", ("3", "4")),  # Management's Discussion, up to Market Risk or Controls
+    "risk": ("1a", ("2", "3", "4", "5", "6")),  # Risk Factors, up to the next item
+}
 
 
 def to_text(document: bytes) -> str:
@@ -48,6 +56,17 @@ def sections(text: str) -> dict[str, str]:
             for name, (item, enders) in SECTIONS.items()}
 
 
+def quarterly_sections(text: str) -> dict[str, str]:
+    """A quarterly report's discussion and risk factors, found as sections() finds an
+    annual report's. Most quarterly reports say their risk factors haven't changed
+    materially, in a line or two: that is shorter than a section and comes out as ""."""
+    marks = [(m.start(), m.group(1).lower()) for m in _QUARTER_ITEM.finditer(text)]
+    # Part II's Item 2 in the table of contents is followed, much later, by Part I's
+    # Item 3: a stretch with another heading of its own number in it isn't a section.
+    return {name: _longest(text, marks, item, enders, alone=True)
+            for name, (item, enders) in QUARTERLY.items()}
+
+
 def business(text: str) -> str:
     """The description of the business (Item 1), found as sections() finds the others:
     "" where it can't be."""
@@ -58,12 +77,16 @@ def _marks(text: str) -> list[tuple[int, str]]:
     return [(m.start(), m.group(1).lower()) for m in _ITEM.finditer(text)]
 
 
-def _longest(text: str, marks: list[tuple[int, str]], item: str, enders) -> str:
+def _longest(text: str, marks: list[tuple[int, str]], item: str, enders,
+             alone: bool = False) -> str:
     best = ""
     for k, (start, label) in enumerate(marks):
         if label != item:
             continue
         end = next((pos for pos, later in marks[k + 1:] if later in enders), None)
+        if alone and end is not None and any(
+                later == item for pos, later in marks[k + 1:] if pos < end):
+            continue
         if end is not None and end - start > len(best):
             best = text[start:end]
     return best if len(best) >= MIN_SECTION else ""
