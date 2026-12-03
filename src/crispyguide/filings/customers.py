@@ -53,7 +53,7 @@ from . import corpus, kinship, trends
 from . import text as texts
 
 BUILD = 1  # raise when what is read from a report changes: every report is read again
-LINKS_BUILD = 2  # raise when how links are found changes
+LINKS_BUILD = 3  # raise when how links are found changes
 SHARDS = trends.SHARDS
 WORKERS = trends.WORKERS
 SAVE_EVERY = 500  # reports read between saves of a part, so a run cut short loses little
@@ -297,6 +297,11 @@ eastern western midwest midwestern northeast northwest southeast southwest bosto
 houston dallas denver atlanta miami phoenix seattle detroit oxford cambridge london paris
 tokyo toronto ontario quebec alberta australia england britain british france french italy
 spain ireland israel russia singapore""".split())
+# A name made only of these is a place: "New York" is not New York & Company.
+_PLACES = frozenset("""new york jersey mexico england hampshire orleans san los angeles
+francisco diego santa st saint city county great lakes bay area north south east west central
+northern southern eastern western""".split()) | (_GENERIC - frozenset(
+    """customer customers client clients company companies corporation""".split()))
 # Words a sentence can start with before a name: "Including Walmart", "Customer Avnet".
 _OPENERS = frozenset("""in during for from including include includes both also additionally
 through with of and as at by while since following to the our its their such like namely only
@@ -317,11 +322,12 @@ _TAKEN_OVER = re.compile(r"\b(?:acqui\w*|merger|merged|divest\w*|spin-?off|spun 
                          r"disposition)\b[^.;]{0,90}$", re.I)
 # The company's products are what is sold, not the company the sales are to.
 _SUPPLIED = re.compile(r"\b(?:(?:sales?|resales?|purchases?|licen[sc]es?) (?:of|in)|"
+                       r"pa(?:y|ys|id|ying)(?: to)?|fees? (?:paid )?to|"
                        r"(?:purchase[sd]?|bought|buy) (?:[\w-]+ ){0,4}from|supplied by|"
                        r"manufactured by|licensed from|brands? (?:of|from|such as|including)|"
                        r"products? (?:of|from|such as|including))\s+"
                        r"(?-i:(?:[A-Z][\w&'’.-]*,?\s+(?:and\s+|or\s+)?){0,4})$", re.I)
-_BRANDED = re.compile(r"^(?:’s|'s)?[\s-]+(?:brand|brands|branded)\b", re.I)
+_BRANDED = re.compile(r"^(?:’s|'s)?(?:[\s-]+(?i:brand|brands|branded)|\s+products)\b")
 _LISTED_WITH = re.compile(r"^(?:\s*,?\s*(?:inc|corp|corporation|co|company|ltd|llc)\.?)?"
                           r"\s*,?\s*(?:and\s+|or\s+|&\s+)?(?:the\s+)?$", re.I)
 _FORMAL = re.compile(r"([A-Z][\w&'’.-]*)\s*,?\s+(?:Inc|Incorporated|Corp|Corporation|Co|"
@@ -367,7 +373,7 @@ def _within(sentence: str, words, i: int, j: int) -> bool:
             return True
     if i == j and j + 1 < len(words):
         after, gap = words[j + 1][2], sentence[words[j][1] : words[j + 1][0]]
-        if (gap.isspace() and len(gap) <= 2 and after[0].isupper()
+        if (gap.isspace() and len(gap) <= 2 and (after[0].isupper() or after[0].isdigit())
                 and _key(after) not in _LEGAL_WORDS and after.lower() not in _LINKING
                 and _key(after) not in _DIVISIONS):
             return True
@@ -383,7 +389,7 @@ def _forms(name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
 
 def _usable(tokens: tuple[str, ...]) -> bool:
     key = "".join(tokens)
-    if len(key) < 2 or key.isdigit():
+    if len(key) < 2 or key.isdigit() or all(t in _PLACES for t in tokens):
         return False
     return len(tokens) > 1 or key not in _GENERIC
 
@@ -597,7 +603,8 @@ _CHANGE_AFTER = re.compile(r"^\s*,?\s*(?:increase|decrease|growth|decline|reduct
 # Between a company and a share: the share is of a group of customers, not the company's.
 _OTHERS = re.compile(r"\b(?:largest|top|biggest|major|significant|other)\s+(?:\w+\s+){0,2}"
                      r"(?:customers|clients|distributors|tenants|retailers|wholesalers)\b|"
-                     r"\btotal of\b|\ball (?:of )?(?:our )?customers\b", re.I)
+                     r"\btotal of\b|\ball (?:of )?(?:our )?customers\b|\bcombined\b|"
+                     r"\bcollectively\b|\bjointly\b", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _EACH = re.compile(r"\beach\b", re.I)
 
@@ -620,12 +627,17 @@ def _groups(sentence: str) -> list[tuple[int, int, list[float]]]:
     return groups
 
 
-def _latest(values: list[float], sentence: str) -> float:
+def _latest(values: list[float], sentence: str) -> float | None:
     """Of a list of yearly shares, the latest year's: the first, unless the sentence
-    gives its years oldest first."""
+    gives its years oldest first. Several shares in a sentence naming fewer than two
+    years are other companies' too ("Saudi Aramco and Exxon Mobil ... 21% and 17%,
+    respectively"): None."""
+    if len(values) == 1:
+        return values[0]
     years = [int(y) for y in _YEAR.findall(sentence)]
-    return values[-1] if len(values) > 1 and len(years) > 1 and years[0] < years[-1] \
-        else values[0]
+    if len(set(years)) < 2:
+        return None
+    return values[-1] if years[0] < years[-1] else values[0]
 
 
 def shares(sentence: str, found: list[tuple[int, int, int]]) -> dict[int, float | None]:
@@ -646,7 +658,7 @@ def shares(sentence: str, found: list[tuple[int, int, int]]) -> dict[int, float 
     out: dict[int, float | None] = {cik: None for _, _, cik in names}
 
     def give(cik, value):
-        if out[cik] is None and 0 < value <= 100:
+        if out[cik] is None and value is not None and 0 < value <= 100:
             out[cik] = value
 
     run: list[int] = []

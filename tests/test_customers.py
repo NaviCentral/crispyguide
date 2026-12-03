@@ -159,6 +159,9 @@ def test_not_a_name_inside_a_longer_one_nor_one_whose_products_are_sold():
                  "and 11% of our consolidated net sales, respectively.") == []
     assert named("Driven by strong sales in Costco and Target, our sales rose 6%.") == []
     assert named("Net sales of our products to Walmart were 20% of net sales.") == ["WMT"]
+    assert named("HP products represent approximately 8% of our total sales.") == []
+    assert named("The agreements require us to pay Walmart a fee of 2% of gross revenues.") == []
+    assert named("Sales to Apple 3000 Ltd accounted for 9% of revenue.") == []
 
 
 def test_a_name_that_is_also_a_word_needs_the_report_to_say_it_is_a_name():
@@ -233,7 +236,14 @@ def test_a_report_can_give_a_company_a_short_name_of_its_own():
      {"COST": 12.0}),
     ("Revenue from Walmart declined $9.8 million, or 18.4%, to $43.2 million.", {"WMT": None}),
     ("Sales to Walmart grew $5 million, or 7%, decrease in margin aside.", {"WMT": None}),
+    # Several shares and only one of the companies ours: whose is whose can't be told.
+    ("Saudi Aramco and Exxon Mobil were responsible for 21% and 17%, respectively, of the "
+     "Company's revenues.", {}),
+    ("Saudi Aramco and Walmart were responsible for 21% and 17%, respectively, of the "
+     "Company's revenues.", {"WMT": None}),
     # A share of a group of customers is not the company's.
+    ("The Company's sales to Forest River and Target, on a combined basis, accounted for 49% "
+     "of net sales.", {"TGT": None}),
     ("In 2025, one customer, General Motors, accounted for more than 10% of our consolidated "
      "revenues, and our five largest customers accounted for 80% of our consolidated revenues.",
      {"GM": None}),
