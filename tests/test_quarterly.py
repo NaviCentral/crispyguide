@@ -38,6 +38,19 @@ def test_a_quarterly_reports_discussion_and_added_risks_are_found():
     found = text.quarterly_sections(text.to_text(quarterly_report(talk, risk)))
     assert found["risk"].startswith("Item 1A. Risk Factors\nThe tariff risk number 0")
     assert "Unregistered" not in found["risk"]
+    # Part II's headings run on in one line: only the table of contents has an Item 1A
+    # at the start of a line, and it runs into the financial statements. Not risks.
+    run_on = quarterly_report(talk, risk).replace(
+        b"<p>Item 1. Legal Proceedings</p><p>None.</p>\n<p>Item 1A. Risk Factors</p>",
+        b"<p>PART II Item 1. Legal Proceedings: none. Item 1A. Risk Factors.</p>").replace(
+        b"<p>Item 2. Unregistered Sales 23</p><p>Item 6. Exhibits 24</p>",
+        b"<p>Unregistered Sales (Item 2) 23; Exhibits (Item 6) 24</p>").replace(
+        b"<tr><td>Revenue</td><td>100</td></tr>",
+        b"".join(b"<tr><td>Long-term debt maturing in %d</td><td>100</td></tr>" % y
+                 for y in range(2000, 2100)))
+    assert b"(Item 2) 23" in run_on and b"PART II Item 1." in run_on
+    found = text.quarterly_sections(text.to_text(run_on))
+    assert "Demand Trend number 59" in found["mdna"] and found["risk"] == ""
 
 
 def test_a_remembering_client_asks_for_a_companys_list_once():

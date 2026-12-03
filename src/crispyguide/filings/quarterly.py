@@ -45,8 +45,8 @@ from . import text as texts
 from .edgar import QUARTERLY, Edgar
 from .embed import CLOSE, MAX_PASSAGES
 
-BUILD = 1  # raise when what is kept of a report changes: every report is read again
-JUDGED = 1  # raise when how an added risk is told changes: every report is judged again
+BUILD = 2  # raise when what is kept of a report changes: every report is read again
+JUDGED = 2  # raise when how an added risk is told changes: every report is judged again
 SHARDS = trends.SHARDS
 SAVE_EVERY = 500  # reports read between saves of a part
 SHINGLE = 5  # words in a run

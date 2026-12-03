@@ -63,8 +63,12 @@ def quarterly_sections(text: str) -> dict[str, str]:
     marks = [(m.start(), m.group(1).lower()) for m in _QUARTER_ITEM.finditer(text)]
     # Part II's Item 2 in the table of contents is followed, much later, by Part I's
     # Item 3: a stretch with another heading of its own number in it isn't a section.
-    return {name: _longest(text, marks, item, enders, alone=True)
-            for name, (item, enders) in QUARTERLY.items()}
+    mdna = _longest(text, marks, *QUARTERLY["mdna"], alone=True)
+    # Part II comes after Part I: risk factors before the discussion are the table of
+    # contents running on into the financial statements.
+    after = text.find(mdna) + len(mdna) if mdna else len(text)
+    risk = _longest(text, [m for m in marks if m[0] >= after], *QUARTERLY["risk"], alone=True)
+    return {"mdna": mdna, "risk": risk}
 
 
 def business(text: str) -> str:
