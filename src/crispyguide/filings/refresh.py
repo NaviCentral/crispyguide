@@ -40,6 +40,48 @@ def marker(data_dir: Path) -> Path:
     return data_dir / "filings" / "refresh.json"
 
 
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True  # there, but not ours to signal
+    return True
+
+
+class _Lock:
+    """<data dir>/filings/refresh.lock holds the process id of the run under way. A
+    lock left by a process that has gone is taken over."""
+
+    def __init__(self, data_dir: Path):
+        self.path = data_dir / "filings" / "refresh.lock"
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    pid = int(self.path.read_text().strip() or 0)
+                except (OSError, ValueError):
+                    pid = 0
+                if pid and pid != os.getpid() and _alive(pid):
+                    raise ValueError(f"a filings refresh is already running (process {pid}); "
+                                     f"if it isn't, remove {self.path}") from None
+                self.path.unlink(missing_ok=True)  # left by a run that died
+                continue
+            with os.fdopen(fd, "w") as out:
+                out.write(str(os.getpid()))
+            return self
+        raise ValueError(f"couldn't take the refresh lock {self.path}")
+
+    def __exit__(self, *exc):
+        self.path.unlink(missing_ok=True)
+        return False
+
+
 def last(data_dir: Path) -> dict:
     """What the last runs did: ok_at (the last that finished), and last (the latest
     attempt: when, its steps, and the step that failed if one did)."""
@@ -71,7 +113,13 @@ def _stamp(path: Path) -> dict | None:
 def run(settings, say=print, sec=None, encoder=None, claude=None, today=None) -> dict:
     """Every step, in order. `sec`, `encoder` and `claude` stand in for the SEC
     client, the embedding model and the Anthropic client (for testing); `today` for
-    the date. A ValueError if a step fails, after it is recorded."""
+    the date. A ValueError if a step fails, after it is recorded, or if another run
+    is under way."""
+    with _Lock(settings.data_dir):
+        return _run(settings, say, sec, encoder, claude, today)
+
+
+def _run(settings, say, sec, encoder, claude, today) -> dict:
     from ..research.data import Dataset
     from . import corpus, edgar, embed, kinship, titles, trends
 

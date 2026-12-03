@@ -156,6 +156,19 @@ def test_the_monthly_refresh_runs_every_step_and_records_it(tmp_path, monkeypatc
     assert summaries["themes"] == summaries["kinship"] == "unchanged"
     assert summaries["names"].startswith("0 asked of Claude") and len(claude.calls) == asked
 
+    # One at a time: a run finding another under way stops; a lock left by a run that
+    # died is taken over.
+    lock = tmp_path / "filings" / "refresh.lock"
+    monkeypatch.setattr(refresh, "_alive", lambda pid: True)
+    lock.write_text("999999")
+    with pytest.raises(ValueError, match="already running \\(process 999999\\)"):
+        refresh.run(settings, say=said.append, sec=client, encoder=hashing_encoder([]),
+                    claude=claude, today="2023-03-01")
+    monkeypatch.setattr(refresh, "_alive", lambda pid: False)
+    refresh.run(settings, say=said.append, sec=client, encoder=hashing_encoder([]),
+                claude=claude, today="2023-03-01")
+    assert not lock.exists()
+
     # A step that fails stops the run, says where, and leaves the month to do.
     finished = refresh.last(tmp_path)["ok_at"]
 

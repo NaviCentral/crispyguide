@@ -327,6 +327,7 @@ cg filings phrase "tariff*"          # by year and sector, first users, added an
 cg filings phrase "going concern" --section risk
 cg filings themes                    # the themes spreading most; --fading for the reverse
 cg filings theme 98                  # one theme: years, typical passages, first movers
+cg filings themes --name             # have Claude title the themes not titled before
 ```
 
 ### How things are connected
@@ -903,23 +904,53 @@ cg filings study --by-size   # the same, for small, mid-sized and large companie
 ```
 
 The pages under [What companies are saying](#what-companies-are-saying) and the
-report half of [How things are connected](#how-things-are-connected) need three
+report half of [How things are connected](#how-things-are-connected) need four
 more steps on the server after those, in this order:
 
 ```
 cg filings index             # every report's text, and what is newly said, into data/filings
 cg filings themes --build    # sort the newly said passages into themes
+cg filings themes --name     # title them with Claude (needs ANTHROPIC_API_KEY; costs money)
 cg filings kinship --build   # who reads alike, and who names whom
 ```
 
-None of the filings steps runs on the daily schedule. `index` reads two small
-files for every report from the NAS, which serves about 45 of them a second
-however many workers ask, and whose mount drops for a minute or two under
-sustained reading: the whole corpus takes about 90 minutes. So it reads with
-few workers, tries a failed read again, stops rather than keep an index with
-more than 1% of the reports unread, and picks up where it stopped when run
-again. `themes --build` takes seconds and `kinship --build` about a minute
-(it reads each company's latest report from the NAS, for the capital letters).
+**Once a month, all of it.** `cg filings refresh` runs every step in order:
+fetch (with the reports under earlier SEC numbers, below), embed, measure,
+index, themes, names, kinship. The scheduler runs it once a month in a process
+of its own, after the day's other work, and writes what it did to
+`data/filings/refresh.log`; `cg filings status` says when it last finished. A
+step that fails stops the run and is recorded, and the scheduler tries again
+the next day; every step picks up what the last attempt finished. The server
+embeds the month's new reports itself, on its own processor: they are a few
+hundred, against the 79,000 the GPU worker did at first.
+
+Most of the hours go on the NAS. `index`, `measure` and `embed` each read small
+files for every report, and the NAS serves about 45 of them a second however
+many workers ask, and its mount drops for a minute or two under sustained
+reading. So they read with few workers, try a failed read again, stop rather
+than keep a table with more than 1% of the reports unread, and pick up where
+they stopped when run again.
+
+**Theme titles.** `themes --name` sends each theme's distinctive words and a
+dozen of its most typical passages to Claude (Opus 5.5, `CG_THEME_MODEL` to
+change it) and keeps the title and sentence that come back. A title is
+remembered with its theme's centre, and a theme that hasn't moved keeps it, so
+after the first month only new or moved themes are asked about. A run stops
+asking once it has spent `CG_THEME_BUDGET_USD` (default $10); the themes left
+keep their words.
+
+**Reports under an earlier SEC number.** A company that reorganises (a new
+holding company, a merger of equals) registers with the SEC afresh, and its
+earlier reports stay under the old number, while the data vendor lists only
+the new one. The fundamentals record the day each annual report was filed,
+and the SEC publishes a list of every filing by quarter: a registrant that
+filed annual reports on the days the company's own number has none is a
+candidate. It is taken when its name is the company's ("EXXON MOBIL CORP" for
+ExxonMobil Holdings); under another name (Google, for Alphabet) only when the
+company's own first report uses that name, because companies that file on the
+last day allowed share their days with hundreds of others. Its reports are
+kept as the company's own. A report two companies filed jointly (Southern
+Company with the gas company it bought) is kept for the one still trading.
 
 `cg filings fetch --universe pilot` keeps to the S&P 500 set, and `--since` sets
 the first filing date. A company fetched in full in the past five days, from a
@@ -1534,7 +1565,7 @@ updated in place whenever its instructions or tools change in
 | `cg macro [--update]` | The latest of each FRED series (needs `FRED_API_KEY` to update) |
 | `cg backfill` | Reload everything; run this after changing `SHARADAR_YEARS` |
 | `cg validate` | Run the data health checks |
-| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel, gauges and connections, scheduled favourites |
+| `cg schedule --at HH:MM` | Daily: `update`, broker sync, track record, the observatory's panel, gauges and connections, scheduled favourites. Monthly: the scan, and `cg filings refresh` |
 | `cg sample` | Load the free sample |
 | `cg serve-lake` / `cg mirror URL` | Share the lake with workers |
 | `cg market` / `show NAME [--sector S]` / `list` | Gauges of what is changing, each against its own history; what followed readings like today's |
@@ -1551,6 +1582,7 @@ updated in place whenever its instructions or tools change in
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
+| `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
 | `cg web` | Start the web interface |
