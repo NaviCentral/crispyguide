@@ -477,15 +477,21 @@ def compared_by_year(data_dir: Path) -> pd.Series:
 
 
 def kmeans(x: np.ndarray, k: int, iterations: int = ITERATIONS, seed: int = 0,
-           chunk: int = 100_000) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sort unit vectors into k groups by direction. Returns each vector's group, its
-    closeness to the group's centre, and the centres."""
+           chunk: int = 100_000, start: np.ndarray | None = None
+           ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Sort unit vectors into k groups by direction, starting from the centres
+    `start` if given (k of them, as long as the vectors), or else from k vectors
+    picked at random. Returns each vector's group, its closeness to the group's
+    centre, and the centres."""
     from scipy import sparse
 
     n = len(x)
     k = max(1, min(k, n))
-    rng = np.random.default_rng(seed)
-    centres = x[rng.choice(n, k, replace=False)].copy()
+    if start is not None and start.shape == (k, x.shape[1]):
+        centres = start.astype(x.dtype, copy=True)
+    else:
+        rng = np.random.default_rng(seed)
+        centres = x[rng.choice(n, k, replace=False)].copy()
     labels = np.zeros(n, dtype=np.int32)
     close = np.zeros(n, dtype=np.float32)
     for _ in range(iterations):
@@ -544,9 +550,15 @@ def name_themes(samples: dict[int, list[str]], count: int = TERMS) -> dict[int, 
     return names
 
 
-def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
+def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0, afresh: bool = False) -> dict:
     """Group the newly said passages by meaning and count the companies adding to each
-    group every year. Written under <data dir>/filings/themes/."""
+    group every year. Written under <data dir>/filings/themes/.
+
+    Built again, the groups start from the last build's centres: a month's new
+    reports move a theme only as far as their passages pull it, and it keeps its
+    number and its title. From scattered passages instead, a few more reports can
+    sort the whole lot differently (artificial intelligence one theme one month and
+    two the next). `afresh` starts from scattered passages all the same."""
     passages = new_passages(data_dir)
     x = new_vectors(data_dir)
     if len(passages) != len(x):
@@ -554,7 +566,16 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
                          "index --force`")
     if len(x) < 2:
         raise ValueError("there are no newly said passages to group yet")
-    labels, close, centres = kmeans(x, k, seed=seed)
+    out = folder(data_dir) / "themes"
+    last = None
+    if not afresh:
+        try:
+            last = np.load(out / "centres.npy").astype(x.dtype)
+        except (OSError, ValueError):
+            last = None
+        if last is not None and last.shape != (min(k, len(x)), x.shape[1]):
+            last = None  # another number of themes, or another model's vectors
+    labels, close, centres = kmeans(x, k, seed=seed, start=last)
     passages = passages.assign(theme=labels, close=close, year=passages["filed"].dt.year)
     total = compared_by_year(data_dir)
     years = (passages.groupby(["theme", "year"])["cik"].nunique().rename("companies")
@@ -596,7 +617,6 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
     members = (passages.sort_values("close", ascending=False)
                .drop_duplicates(["theme", "cik", "year"])
                [["theme", "cik", "ticker", "year", "filed", "close"]])
-    out = folder(data_dir) / "themes"
     out.mkdir(parents=True, exist_ok=True)
     _write(table, out / "themes.parquet")
     _write(years, out / "years.parquet")
@@ -607,7 +627,8 @@ def build_themes(data_dir: Path, k: int = THEMES, seed: int = 0) -> dict:
 
     built = {"themes": len(table), "passages": int(len(passages)), "latest": latest,
              "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-             "id": uuid4().hex[:12], "stamp": _need(data_dir)["stamp"], "seed": seed}
+             "id": uuid4().hex[:12], "stamp": _need(data_dir)["stamp"], "seed": seed,
+             "start": "last" if last is not None else "random"}
     (out / "themes.json").write_text(json.dumps(built, indent=1))
     return built
 

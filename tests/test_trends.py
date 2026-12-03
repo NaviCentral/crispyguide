@@ -195,6 +195,9 @@ def test_vectors_are_sorted_into_groups_by_direction():
     assert [len(set(labels[k * 50 : (k + 1) * 50])) for k in range(3)] == [1, 1, 1]
     assert len(set(labels)) == 3 and close.min() > 0.9 and found.shape == (3, 8)
     assert trends.kmeans(x[:2], 5)[2].shape == (2, 8)  # never more groups than vectors
+    # Started from where it ended, it stays: whatever the seed.
+    again, _, kept = trends.kmeans(x, 3, iterations=3, seed=9, start=found)
+    assert (again == labels).all() and np.allclose(kept, found, atol=1e-6)
     names = trends.name_themes({0: ["The supply chain could fail."] * 5 + ["Our supply chain"],
                                 1: ["A cyber attack may occur."] * 6})
     assert names[0][0] == "supply chain" and "supply" not in names[0]
@@ -227,6 +230,7 @@ def test_newly_said_risks_are_grouped_and_the_spreading_ones_ranked(made, monkey
         {"year": 2022, "companies": 4, "share": 0.4}, {"year": 2023, "companies": 4, "share": 0.4}]
     assert one["early"]["ticker"].tolist()[:4] == ["S00", "S01", "S02", "S03"]
     assert len(one["examples"]) == 3 and "tariff duty number" in one["examples"][0]["text"]
+
     assert one["examples"][0]["filed"] == "2023-02-15" and one["sectors"]["companies"].sum() == 4
     with pytest.raises(ValueError, match="no theme numbered 9"):
         trends.theme(held, 9)
@@ -242,6 +246,20 @@ def test_newly_said_risks_are_grouped_and_the_spreading_ones_ranked(made, monkey
                                         {"year": 2023, "companies": 4, "share": 0.4}]
     assert "S00" not in set(others["ticker"]) and others["ticker"].nunique() == 7
     assert others["text"].str.contains("tariff").all() and others["close"].min() > 0.99
+
+
+def test_themes_built_again_start_from_the_last_ones(made):
+    tmp = made[0]
+    themes = trends.folder(tmp) / "themes"
+    assert trends.build_themes(tmp, k=2, afresh=True)["start"] == "random"
+    labels = np.load(themes / "labels.npy")
+    centres = np.load(themes / "centres.npy")
+    again = trends.build_themes(tmp, k=2, seed=7)
+    assert again["start"] == "last" and (np.load(themes / "labels.npy") == labels).all()
+    assert np.allclose(np.load(themes / "centres.npy"), centres, atol=1e-5)
+    # Another number of themes can't start from the last.
+    assert trends.build_themes(tmp, k=3)["start"] == "random"
+    assert trends.build_themes(tmp, k=2, afresh=True)["start"] == "random"
 
 
 def test_the_command_line_indexes_searches_and_lists_themes(made, monkeypatch, capsys):

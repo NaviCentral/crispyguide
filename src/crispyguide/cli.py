@@ -668,8 +668,9 @@ def _filings_trends(settings, args) -> int:
         print("\n`cg filings kinship TICKER` shows one company.")
         return 0
     if args.action == "themes" and args.build:
-        built = trends.build_themes(data_dir)
-        print(f"{built['themes']} themes from {built['passages']:,} newly said passages")
+        built = trends.build_themes(data_dir, afresh=args.afresh)
+        print(f"{built['themes']} themes from {built['passages']:,} newly said passages"
+              + (", starting from the last ones" if built["start"] == "last" else ""))
     if args.action == "themes" and args.name:
         from .filings import titles
 
@@ -1606,7 +1607,10 @@ def main(argv: list[str] | None = None) -> int:
                    help="risk factors, management's discussion, or either (default)")
     a = actions.add_parser("themes", help="newly written risks grouped by meaning: which are "
                                           "spreading")
-    a.add_argument("--build", action="store_true", help="group the passages afresh first")
+    a.add_argument("--build", action="store_true",
+                   help="group the passages again first, starting from the last themes")
+    a.add_argument("--afresh", action="store_true",
+                   help="with --build: start from scattered passages, not the last themes")
     a.add_argument("--name", action="store_true",
                    help="have Claude title the themes not named before (needs "
                         "ANTHROPIC_API_KEY; costs money, up to CG_THEME_BUDGET_USD a run)")
