@@ -40,6 +40,39 @@ Where it is going, in order:
    number that pass by luck measured beside it
    ([Letting the machine look](#letting-the-machine-look)).
 
+Those look across the market. Next is the other half of an analyst's day: one
+company at a time, and the names you hold or watch. In order:
+
+6. **One company, all of it.** The Ticker tab becomes a company page: ten years
+   of results, its valuation against its own history, what the signals say of
+   it, what its reports newly say, and whom it is connected to. In progress.
+7. **Peers by what a company is.** Its comparison table drawn from the
+   companies whose reports read like its own and from its customers and
+   suppliers, not from a sector code.
+8. **What the price assumes.** The growth and margins today's price needs, set
+   against what the company has done before.
+9. **This year's report against last year's.** Each report with its new
+   passages marked and its dropped ones struck through.
+10. **Segments and countries.** Revenue by line of business and by region, from
+    the structured figures the SEC publishes with every report.
+11. **A morning feed for the names you watch.** For holdings and watchlists:
+    new filings and what they add, insiders buying together, short interest
+    jumping, moves unusual for the stock, and trouble at a customer, supplier
+    or peer.
+12. **A calendar.** Results dates for those names, with each one's past
+    reactions to its results, beside the economic releases and Fed meetings.
+13. **Who owns it.** Funds' and activists' stakes from their SEC filings, and
+    what the ETFs you rotate among actually hold.
+14. **Scenarios for the portfolio.** The holdings under a move in rates,
+    credit, oil, gold or the dollar, from what each stock responds to, and
+    replayed through 2008, 2020 and 2022.
+15. **A thesis for each position.** Why it is held and what would prove it
+    wrong, checked against each new quarter and report, and scored like the
+    findings.
+
+Analyst estimates, earnings call transcripts and options prices would add more,
+but need paid data; they wait until the rest shows what would be used.
+
 ## How it fits together
 
 | Machine | Role | Runs |
