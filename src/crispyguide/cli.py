@@ -1301,6 +1301,7 @@ def cmd_company(settings, args) -> int:
         print("low and high: the 10th and 90th percentiles of its past ten years. A ratio "
               "below zero (losses) isn't meaningful and is left out.")
     if company.identity(data, args.ticker)["kind"] == "stock":
+        _company_implied(data, args.ticker)
         held = _company_sources(settings, data)
         _company_peers(data, args.ticker, held)
         _company_signals(settings, data, args.ticker)
@@ -1330,6 +1331,33 @@ def _company_sources(settings, data) -> dict:
 def _sentence(exc: Exception) -> str:
     text = str(exc)
     return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+
+def _company_implied(data, ticker: str) -> None:
+    import textwrap
+
+    from . import company
+
+    found = company.implied(data, ticker)
+    print("\nWhat the price assumes")
+    for line in company.describe_implied(found):
+        print(textwrap.fill(line, 96, subsequent_indent="  "))
+    if not found or "grid" not in found:
+        return
+    grid = found["grid"]
+    print("\nRevenue growth a year for ten years the price needs, by cash margin and the "
+          "rate each year is discounted at")
+    print(f"{'cash margin':<20}" + "".join(f"{f'at {r:.1%}':>12}" for r in grid.columns))
+    for margin, row in grid.iterrows():
+        label = f"{margin:.1%}" + ("  its usual" if margin == round(found["margin"], 4) else "")
+        print(f"{label:<20}" + "".join(f"{company.growth_text(g):>12}" for g in row))
+    base = found["base"]
+    if base and base["reporting"]:
+        spread = "; ".join(f"{r.grew} {r.share:.0%}" for r in base["spread"].itertuples())
+        print(textwrap.fill(
+            f"How fast companies with revenue of {company.band_name(base['low'], base['high'])} "
+            f"went on to grow it a year over {base['years']} years: {spread}.", 96,
+            subsequent_indent="  "))
 
 
 def _company_peers(data, ticker: str, held: dict) -> None:

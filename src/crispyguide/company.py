@@ -13,6 +13,9 @@ on the sample:
     valuation    P/E, EV/EBITDA, EV/EBIT, P/S and P/B each day for ten years, and
                  where today's value sits in the company's own history and among
                  every stock that day
+    implied      what the price assumes: the revenue growth and cash margin it
+                 needs, read as a discounted cash flow run backwards, against the
+                 company's own record and how often companies its size grew as fast
 
 These read what the server prepares from the lake and the filings:
 
@@ -255,6 +258,331 @@ def valuation(data: Dataset, ticker: str, years: int = YEARS) -> tuple[pd.DataFr
             if pd.notna(now) and len(everyone) else math.nan,
             "days": len(values)})
     return history, pd.DataFrame(rows, columns=summary_columns)
+
+
+# ------------------------------------------------------ what the price assumes
+
+AHEAD = 10  # years of growth the price is read for
+LATER = 0.025  # growth a year after them, for ever
+OVER_TREASURY = 0.04  # the discount rate is the 10-year Treasury yield and this
+NO_TREASURY = 0.09  # the discount rate when the lake has no Treasury yields
+TAX = 0.21  # saved on interest, which free cash flow is after
+USUAL_YEARS = 5  # the fiscal years whose median cash margin is its usual one
+GROWTH_LOOKED = (-0.5, 1.0)  # growth a year looked for; beyond, said to be beyond
+FILED_WITHIN = 9  # months after a fiscal year ends by which nearly every company has reported
+# Revenue bands for the base rates, in US dollars of the day, and how fast companies
+# in them went on to grow.
+BANDS = (0.0, 250e6, 1e9, 5e9, 25e9, 100e9, math.inf)
+GREW = (-math.inf, 0.0, 0.05, 0.10, 0.15, 0.20, 0.30, math.inf)
+
+CASH = """
+SELECT calendardate, revenue / nullif(fxusd, 0) AS revenue,
+       debt / nullif(fxusd, 0) AS debt, cashneq / nullif(fxusd, 0) AS cash,
+       -- Free cash flow before interest (after the tax it saves) and after the pay
+       -- given in shares, of revenue above zero.
+       (fcf + coalesce(intexp, 0) * (1 - {tax}) - coalesce(sbcomp, 0))
+           / CASE WHEN revenue > 0 THEN revenue END AS margin,
+       fcf / CASE WHEN revenue > 0 THEN revenue END AS fcf_margin
+FROM fundamentals WHERE ticker = $t AND dimension = $dimension
+-- One row a period: the figures as first reported.
+QUALIFY row_number() OVER (PARTITION BY calendardate ORDER BY date) = 1
+ORDER BY calendardate DESC LIMIT {n}
+"""
+
+LATER_REVENUE = """
+WITH y AS (
+    SELECT ticker, calendardate, revenue / nullif(fxusd, 0) AS revenue
+    FROM fundamentals WHERE dimension = 'ARY'
+    QUALIFY row_number() OVER (PARTITION BY ticker, calendardate ORDER BY date) = 1)
+SELECT a.calendardate, a.revenue, b.revenue AS later
+FROM y AS a LEFT JOIN y AS b
+  ON b.ticker = a.ticker AND b.calendardate = a.calendardate + INTERVAL {years} YEAR
+WHERE a.revenue > 0 AND a.revenue >= $low AND a.revenue < $high
+  AND a.calendardate + INTERVAL {years} YEAR <= $until
+"""
+
+
+def worth(revenue: float, margin: float, growth: float, rate: float, later: float = LATER,
+          ahead: int = AHEAD) -> float:
+    """What a business is worth today if its revenue grows `growth` a year for
+    `ahead` years and `later` a year from then on, turning `margin` of it into free
+    cash each year, with each year's cash discounted at `rate` a year."""
+    if rate <= later:
+        return math.inf
+    years = np.arange(1, ahead + 1)
+    flows = revenue * margin * (1 + growth) ** years
+    discount = (1 + rate) ** years
+    return float((flows / discount).sum()
+                 + flows[-1] * (1 + later) / (rate - later) / discount[-1])
+
+
+def growth_needed(value: float, revenue: float, margin: float, rate: float) -> float:
+    """The growth a year for AHEAD years at which the business is worth `value`:
+    -inf or inf when it lies beyond GROWTH_LOOKED, NaN when no growth can give it (a
+    margin at or below zero, or no value)."""
+    if not (revenue > 0 and margin > 0 and value > 0):
+        return math.nan
+    low, high = GROWTH_LOOKED
+    if worth(revenue, margin, low, rate) >= value:
+        return -math.inf
+    if worth(revenue, margin, high, rate) <= value:
+        return math.inf
+    for _ in range(100):
+        middle = (low + high) / 2
+        low, high = (middle, high) if worth(revenue, margin, middle, rate) < value else (low, middle)
+    return (low + high) / 2
+
+
+def margin_needed(value: float, revenue: float, growth: float, rate: float) -> float:
+    """The cash margin at which the business is worth `value` if its revenue grows
+    `growth` a year for AHEAD years (worth is in proportion to the margin)."""
+    if not (revenue > 0 and value > 0) or not math.isfinite(growth):
+        return math.nan
+    return value / worth(revenue, 1.0, growth, rate)
+
+
+def _rate(data: Dataset) -> tuple[float, float | None]:
+    """The discount rate, and the 10-year Treasury yield it is built on (None
+    without the rates table, when it is NO_TREASURY)."""
+    yields = data.rates()
+    if yields is None or yields["yield_10y"].dropna().empty:
+        return NO_TREASURY, None
+    treasury = float(yields["yield_10y"].dropna().iloc[-1]) / 100
+    return treasury + OVER_TREASURY, treasury
+
+
+def implied(data: Dataset, ticker: str) -> dict | None:
+    """What today's price needs the company to do, read as a discounted cash flow
+    run backwards, set against what it has done.
+
+    The business is valued at its market value and its debt less its cash. Its
+    cash margin is free cash flow before interest (after the tax interest saves)
+    and after the pay it gives in shares, of revenue: the cash a year's sales leave
+    for its owners and lenders. Read with its usual cash margin (the median of its
+    past USUAL_YEARS fiscal years), the price gives the growth a year its revenue
+    needs for AHEAD years, slowing to LATER for ever after, each year discounted at
+    the 10-year Treasury yield and OVER_TREASURY; read with its growth of the past
+    five years, it gives the cash margin needed. Set against them: its growth over
+    three, five and ten years, its cash margin each year, and how often companies
+    of its size have grown that fast (base_rates).
+
+    None without a market value or revenue; for a financial company, a REIT or one
+    whose cash is worth more than its market value, `unworked` says why and the rest is
+    left out."""
+    who = identity(data, ticker)
+    priced = market_value(data, ticker)
+    if who is None or who["kind"] != "stock" or priced is None or "fundamentals" not in \
+            data.version:
+        return None
+    ticker = who["ticker"]
+    found = {"ticker": ticker, "date": priced[0], "market_value": priced[1], "unworked": None}
+    if who["sector"] == "Financial Services":
+        found["unworked"] = ("A bank's or an insurer's debt is part of its business, so its free "
+                             "cash flow says little of what it is worth: what the price assumes "
+                             "isn't worked out for financial companies.")
+        return found
+    if (who["industry"] or "").startswith("REIT"):
+        found["unworked"] = ("A REIT's spending on property is mostly buying more of it, paid "
+                             "for with new shares and debt, so its free cash flow says little "
+                             "of what it is worth: what the price assumes isn't worked out for "
+                             "REITs.")
+        return found
+    numbers = {c: float for c in ("revenue", "debt", "cash", "margin", "fcf_margin")}
+    trailing = data.query(CASH.format(tax=TAX, n=1),
+                          {"t": ticker, "dimension": "ART"}).astype(numbers)
+    if trailing.empty or not trailing["revenue"].iloc[0] > 0:
+        return None
+    now = trailing.iloc[0]
+    debt = 0.0 if pd.isna(now["debt"]) else float(now["debt"])
+    cash = 0.0 if pd.isna(now["cash"]) else float(now["cash"])
+    value = priced[1] + debt - cash
+    found.update({"debt": debt, "cash": cash, "value": value, "revenue": float(now["revenue"]),
+                  "period": pd.Timestamp(now["calendardate"]),
+                  "margin_now": float(now["margin"]), "fcf_margin_now": float(now["fcf_margin"])})
+    if value <= 0:
+        found["unworked"] = ("Its cash less its debt is more than the market values it at: the "
+                             "price assumes the business is worth nothing, or less.")
+        return found
+    history = data.query(CASH.format(tax=TAX, n=YEARS),
+                         {"t": ticker, "dimension": "ARY"}).astype(numbers)
+    history["calendardate"] = pd.to_datetime(history["calendardate"])
+    usual = history["margin"].head(USUAL_YEARS).dropna()
+    years = annual(data, ticker, YEARS + 1)  # +1: ten years of growth
+    grew = {n: growth_a_year(years.head(n + 1)) if len(years) > n else math.nan
+            for n in (3, 5, YEARS)}
+    used = next((n for n in (5, 3, YEARS) if pd.notna(grew[n])), None)
+    rate, treasury = _rate(data)
+    margin = float(usual.median()) if len(usual) else math.nan
+    needed = growth_needed(value, found["revenue"], margin, rate)
+    margins = sorted({round(margin, 4)} | {m / 100 for m in range(5, 100, 5)
+                                           if abs(m / 100 - margin) <= 0.1} if margin > 0
+                     else [m / 100 for m in range(5, 30, 5)])
+    rates = (rate - 0.01, rate, rate + 0.01)
+    grid = pd.DataFrame([[growth_needed(value, found["revenue"], m, r) for r in rates]
+                         for m in margins], index=pd.Index(margins, name="margin"),
+                        columns=pd.Index(rates, name="rate"))
+    found.update({
+        "rate": rate, "treasury": treasury, "margin": margin, "margin_years": len(usual),
+        "history": history.rename(columns={"calendardate": "period"}),
+        "growth_needed": needed, "grew": grew, "grew_over": used,
+        "margin_needed": margin_needed(value, found["revenue"], grew[used], rate)
+        if used else math.nan,
+        "grid": grid,
+        "base": base_rates(data, found["revenue"], needed) if math.isfinite(needed) else None})
+    base = found["base"]
+    found["margin_at_median"] = (margin_needed(value, found["revenue"], base["median"], rate)
+                                 if base and pd.notna(base["median"]) else math.nan)
+    return found
+
+
+def base_rates(data: Dataset, revenue: float, growth: float, years: int = AHEAD,
+               until: pd.Timestamp | None = None) -> dict | None:
+    """How often companies of the same size have grown as fast: every fiscal year
+    in which a company's revenue fell in the same band of BANDS as `revenue`, the
+    growth a year of its revenue over the `years` years after (for those still
+    reporting then), the share that grew `growth` a year or more, their median
+    growth, and how they spread over the steps of GREW. Only fiscal years whose
+    later one ended FILED_WITHIN months before `until` (by default the latest
+    close) are counted, so a company that hasn't yet reported isn't taken for one
+    that stopped."""
+    if not (revenue > 0) or "fundamentals" not in data.version:
+        return None
+    band = int(np.searchsorted(BANDS, revenue, side="right")) - 1
+    low, high = BANDS[band], BANDS[band + 1]
+    until = (until if until is not None else data.calendar[-1]) - pd.DateOffset(
+        months=FILED_WITHIN)
+    rows = data.query(LATER_REVENUE.format(years=int(years)),
+                      {"low": low, "high": high if math.isfinite(high) else 1e18,
+                       "until": pd.Timestamp(until).date()})
+    if rows.empty:
+        return None
+    reporting = rows[rows["later"].notna()]
+    rate = np.where(reporting["later"] > 0,
+                    (reporting["later"].clip(lower=1e-9) / reporting["revenue"])
+                    ** (1 / years) - 1, -1.0)
+    steps = pd.cut(pd.Series(rate), bins=list(GREW), right=False)
+    spread = steps.value_counts(sort=False)
+    labels = [_step(a, b) for a, b in zip(GREW[:-1], GREW[1:])]
+    return {"low": low, "high": high, "years": years,
+            "since": pd.Timestamp(rows["calendardate"].min()).year,
+            "started": len(rows), "reporting": len(reporting),
+            "share": float((rate >= growth - 1e-12).mean()) if len(reporting) else math.nan,
+            "median": float(np.median(rate)) if len(reporting) else math.nan,
+            "spread": pd.DataFrame({"grew": labels, "times": spread.to_numpy(),
+                                    "share": spread.to_numpy() / max(len(reporting), 1)})}
+
+
+def _step(low: float, high: float) -> str:
+    if not math.isfinite(low):
+        return "shrank"
+    if not math.isfinite(high):
+        return f"{low:.0%} or more"
+    return f"{low:.0%} to {high:.0%}"
+
+
+def band_name(low: float, high: float) -> str:
+    def amount(value):
+        return f"${value / 1e9:g}bn" if value >= 1e9 else f"${value / 1e6:g}M"
+
+    if low <= 0:
+        return f"under {amount(high)}"
+    if not math.isfinite(high):
+        return f"over {amount(low)}"
+    return f"{amount(low)} to {amount(high)}"
+
+
+def growth_text(value: float) -> str:
+    """A growth needed a year, in words for its bounds."""
+    if pd.isna(value):
+        return "n/a"
+    if value == math.inf:
+        return f"over {GROWTH_LOOKED[1]:+.0%}"
+    if value == -math.inf:
+        return f"under {GROWTH_LOOKED[0]:+.0%}"
+    return f"{value:+.1%}"
+
+
+def describe_implied(found: dict | None) -> list[str]:
+    """What the price assumes, in words."""
+    if found is None:
+        return ["Without a market value and revenue, what the price assumes can't be worked "
+                "out."]
+    if found["unworked"] and "value" not in found:
+        return [found["unworked"]]
+    owes, day = found["debt"] - found["cash"], found["date"]
+    lines = [f"At the close on {day.day} {day:%B %Y} the market values it at "
+             f"{money(found['market_value'])}, and its "
+             + (f"debt less its cash at {money(owes)}" if owes >= 0
+                else f"cash less its debt at {money(-owes)}")
+             + (f": {money(found['value'])} for the business." if found["value"] > 0 else ".")]
+    if found["unworked"]:
+        return [*lines, found["unworked"]]
+    usual, years = found["margin"], found["margin_years"]
+    if years:
+        lines.append(
+            f"Its cash margin, free cash flow before interest and after the pay it gives in "
+            f"shares, has been {_pct(usual)} at the median of its past {years} fiscal years"
+            + (f" ({_pct(found['margin_now'])} over the past four quarters)."
+               if pd.notna(found["margin_now"]) else "."))
+    rate = (f"discounting each year at {_pct(found['rate'])} (the 10-year Treasury's "
+            f"{found['treasury']:.2%} and {OVER_TREASURY * 100:g} points more)"
+            if found["treasury"] is not None else
+            f"discounting each year at {_pct(found['rate'])} (the lake has no Treasury "
+            f"yields)")
+    needed = found["growth_needed"]
+    if pd.isna(needed):
+        lines.append("At a cash margin below zero no growth gives the price, since each "
+                     "sale would use cash: the price counts on the margin rising." if years
+                     else "Without its yearly cash flows the growth the price needs can't be "
+                     "worked out.")
+    elif needed == math.inf:
+        lines.append(f"At that margin no growth up to {GROWTH_LOOKED[1]:.0%} a year for "
+                     f"{AHEAD} years gives the price, {rate}.")
+    elif needed == -math.inf:
+        lines.append(f"At that margin the price is less than the business would be worth if "
+                     f"its revenue halved every year for {AHEAD} years, {rate}.")
+    elif needed >= 0:
+        lines.append(f"At that margin the price needs revenue to grow {_pct(needed)} a year "
+                     f"for {AHEAD} years and {LATER:.1%} a year after, {rate}.")
+    else:
+        lines.append(f"At that margin the price is met even if revenue shrinks {_pct(-needed)} "
+                     f"a year for {AHEAD} years and grows {LATER:.1%} a year after, {rate}.")
+    grew, used = found["grew"], found["grew_over"]
+    if used:
+        spans = [n for n in (3, 5, YEARS) if pd.notna(grew[n])]
+        said = [f"{_pct(grew[n], True)} over the past {n}" for n in spans]
+        said[0] = said[0].replace(" over the past", " a year over the past") + " years"
+        line = "Its revenue grew " + _and(said) + "."
+        if pd.notna(found["margin_needed"]):
+            line += (f" At its growth of the past {used} years the price needs a cash margin "
+                     f"of {_pct(found['margin_needed'])}")
+            best = found["history"]["margin"].max()
+            line += (f"; its best of the past {len(found['history'])} years was {_pct(best)}."
+                     if pd.notna(best) else ".")
+        lines.append(line)
+    base = found["base"]
+    if base and base["reporting"]:
+        lines.append(
+            f"Of the {base['started']:,} times since {base['since']} that a company had revenue "
+            f"of {band_name(base['low'], base['high'])} in a year, {base['reporting']:,} were still "
+            f"reporting {base['years']} years on, and {_few(base['share'])} of those had "
+            + (f"grown it {_pct(needed)} a year or more" if needed >= 0 else
+               f"done no worse than shrink it {_pct(-needed)} a year")
+            + (f"; at their median growth, {_pct(base['median'], True)} a year, the price needs "
+               f"a cash margin of {_pct(found['margin_at_median'])}."
+               if pd.notna(found["margin_at_median"]) else "."))
+    return lines
+
+
+def _few(share: float) -> str:
+    """A share in words that keeps a small one from reading as none."""
+    if share == 0:
+        return "none"
+    return f"{share:.1%}" if share < 0.01 else f"{share:.0%}"
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 # ---------------------------------------------------------------- the signals

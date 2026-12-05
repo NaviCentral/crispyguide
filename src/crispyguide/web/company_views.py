@@ -130,6 +130,7 @@ def company_tab(settings, con, tables, data: Dataset | None) -> None:
     if who["kind"] == "stock":
         _results(found["years"])
         _valuation(found["history"], found["summary"])
+        _assumes(data, symbol)
         _peers(data, settings.data_dir, symbol)
         _signals(data, settings.data_dir, symbol)
         _reports(settings.data_dir, symbol)
@@ -571,6 +572,52 @@ def _valuation(history: pd.DataFrame, summary: pd.DataFrame) -> None:
     st.altair_chart(charts.lines(long, {label: charts.series_color(0),
                                         "Median": charts.reference_color()}, None, ",.1f",
                                  height=260), width="stretch")
+
+
+@st.cache_data(max_entries=40, show_spinner=False)
+def _implied(_data: Dataset, ticker: str, key: str) -> dict | None:
+    return company.implied(_data, ticker)
+
+
+def _assumes(data: Dataset, symbol: str) -> None:
+    st.subheader("What the price assumes")
+    found = _implied(data, symbol, json.dumps(data.version))
+    for line in company.describe_implied(found):
+        st.markdown(_plain(line))
+    if not found or "grid" not in found:
+        return
+    grid, usual = found["grid"], round(found["margin"], 4)
+    rates = {f"at_{i}": r for i, r in enumerate(grid.columns)}
+    needs = pd.DataFrame({
+        "margin": [f"{m:.1%}" + ("  its usual" if m == usual else "") for m in grid.index],
+        **{name: [company.growth_text(g) for g in grid[r]] for name, r in rates.items()}})
+    left, right = st.columns(2)
+    with left:
+        st.markdown(f"**Revenue growth a year for {company.AHEAD} years the price needs**")
+        st.dataframe(needs, hide_index=True, key="company.implied", column_config={
+            "margin": "Cash margin",
+            **{name: f"Discounted at {r:.1%}" for name, r in rates.items()}})
+    base = found["base"]
+    if base and base["reporting"]:
+        with right:
+            st.markdown(f"**How fast companies with revenue of "
+                        f"{_plain(company.band_name(base['low'], base['high']))} went on to "
+                        f"grow it**")
+            st.dataframe(base["spread"], hide_index=True, key="company.base", column_config={
+                "grew": f"A year over {base['years']} years",
+                "times": st.column_config.NumberColumn("Times", format="%,d"),
+                "share": st.column_config.NumberColumn("Share", format="percent")})
+    st.caption(
+        "A discounted cash flow run backwards: the business, its market value and its debt "
+        "less its cash, is taken to be worth the cash it will make, each year's discounted at "
+        f"the 10-year Treasury yield and {company.OVER_TREASURY * 100:g} points. The cash "
+        "margin is free cash flow (cash from operations less capital spending) with interest "
+        f"added back after {company.TAX:.0%} tax and the pay given in shares taken off, of "
+        f"revenue; its usual one is the median of its past {company.USUAL_YEARS} fiscal years. "
+        f"Growth is held for {company.AHEAD} years, then {company.LATER:.1%} a year for ever. "
+        "The base rates count every year a company had revenue in the band, from Sharadar's "
+        "annual results with delisted companies; those that stopped reporting (bought, merged "
+        "or failed) are left out of the shares.")
 
 
 def _price_only(con, tables, symbol: str) -> None:

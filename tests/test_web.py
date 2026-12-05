@@ -276,10 +276,16 @@ def test_company_page_shows_results_valuation_and_returns(start, monkeypatch):
     # The signals and the connections need what the scheduler prepares, and the reports
     # are indexed on the server: this page builds none of them, and says so.
     headed = [s.value for s in at.subheader]
-    order = ["Valuation against its own history", "Against its peers", "What the signals say",
-             "What its reports newly say", "Whom it is connected to",
+    order = ["Valuation against its own history", "What the price assumes", "Against its peers",
+             "What the signals say", "What its reports newly say", "Whom it is connected to",
              "Quarterly results, as reported"]
     assert [headed.index(h) for h in order] == sorted(headed.index(h) for h in order)
+    # What the price assumes: the growth it needs at each cash margin and discount rate.
+    needs, columns = _table_with(at, "margin")
+    assert columns["margin"]["label"] == "Cash margin"
+    assert [m for m in needs["margin"] if m.endswith("its usual")] == ["10.8%  its usual"]
+    assert any(m.value.startswith("Its cash margin, free cash flow before interest")
+               for m in at.markdown)
     assert any(m.value.startswith("Its peers come from the reports that read like its own")
                for m in at.markdown)
     said = " ".join(c.value for c in at.caption)

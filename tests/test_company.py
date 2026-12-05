@@ -4,7 +4,7 @@ import math
 
 import pandas as pd
 import pytest
-from synthetic import DATES, NEWLY_LISTED, build_lake, synthetic_tables
+from synthetic import DATES, NEWLY_LISTED, build_lake, rates_frame, synthetic_tables
 
 from crispyguide import cli, company
 
@@ -93,6 +93,119 @@ def test_valuation_against_its_own_history_and_the_market(data):
     assert company.valuation(data, "SPY")[0].empty
 
 
+def test_what_the_price_assumes(tmp_path):
+    tables = synthetic_tables()
+    tables["rates"] = rates_frame()  # the 10-year Treasury at 3.5%
+    data = build_lake(tmp_path / "lake", tables)
+    found = company.implied(data, "S00")
+    trailing = tables["fundamentals"].query("ticker == 'S00' and dimension == 'ART'")
+    now = trailing.sort_values("calendardate").iloc[-1]
+    marketcap = tables["daily"].query("ticker == 'S00'")["marketcap"].iloc[-1] * 1e6
+    assert found["value"] == pytest.approx(marketcap + now["debt"] - now["cashneq"])
+    assert found["revenue"] == pytest.approx(now["revenue"])
+    # Each year: free cash flow 12% of revenue, interest 1% (saving 21% tax on it), pay
+    # in shares 2%.
+    assert found["margin"] == pytest.approx(0.12 + 0.01 * 0.79 - 0.02)
+    assert found["margin_years"] == 5
+    assert found["rate"] == pytest.approx(0.075) and found["treasury"] == pytest.approx(0.035)
+
+    # Read backwards: the growth found gives the price again, and so does the margin.
+    needed, rate, revenue = found["growth_needed"], found["rate"], found["revenue"]
+    assert company.worth(revenue, found["margin"], needed, rate) == pytest.approx(found["value"])
+    assert found["grew"][5] == pytest.approx(0.1, abs=1e-3) and found["grew_over"] == 5
+    assert math.isnan(found["grew"][10])  # seven years of results
+    assert company.worth(revenue, found["margin_needed"], 0.1, rate) == pytest.approx(
+        found["value"], rel=1e-3)
+    grid = found["grid"]
+    usual = round(found["margin"], 4)
+    assert list(grid.index) == [0.05, 0.1, usual, 0.15, 0.2]
+    assert grid.loc[usual, rate] == pytest.approx(needed, abs=1e-3)
+    # More margin, or a lower discount rate, and less growth is needed.
+    assert (grid.diff().iloc[1:] < 0).all().all()
+    assert (grid.T.diff().iloc[1:] > 0).all().all()
+
+    said = company.describe_implied(found)
+    day = DATES[-1]
+    assert said[0].startswith(f"At the close on {day.day} {day:%B %Y} the market values it at ")
+    assert said[0].endswith("for the business.") and "debt less its cash at $100M" in said[0]
+    assert "has been 10.8% at the median of its past 5 fiscal years" in said[1]
+    assert "(the 10-year Treasury's 3.50% and 4 points more)" in said[2]
+    assert (f"shrinks {-needed:.1%} a year" if needed < 0 else f"grow {needed:.1%} a year") \
+        in said[2]
+    assert said[3].startswith("Its revenue grew +10.0% a year over the past 3 years and "
+                              "+10.0% over the past 5. At its growth of the past 5 years")
+    assert found["base"] is None and len(said) == 4  # no ten years on in the sample
+
+    # Without Treasury yields the rate is a fixed one, and said so; financials and funds
+    # aren't worked out.
+    plain = build_lake(tmp_path / "plain")
+    assert company.implied(plain, "S00")["rate"] == company.NO_TREASURY
+    assert "the lake has no Treasury yields" in company.describe_implied(
+        company.implied(plain, "S00"))[2]
+    assert company.describe_implied(company.implied(data, "S03")) == [
+        company.implied(data, "S03")["unworked"]]
+    assert company.implied(data, "S03")["unworked"].startswith("A bank's or an insurer's")
+    assert company.implied(data, "SPY") is None and company.implied(data, "XYZ") is None
+
+    # No growth gives a value at a margin below zero; beyond what is looked for, said so.
+    assert math.isnan(company.growth_needed(1e9, 1e8, -0.1, 0.08))
+    assert company.growth_needed(1e15, 1e8, 0.1, 0.08) == math.inf
+    assert company.growth_needed(1.0, 1e8, 0.1, 0.08) == -math.inf
+    assert company.growth_text(math.inf) == "over +100%"
+    assert company.worth(1e8, 0.1, 0.05, 0.02) == math.inf  # discounted below growth
+
+
+def test_how_often_companies_of_its_size_grew_as_fast(tmp_path):
+    tables = synthetic_tables()
+    ary = tables["fundamentals"].query("dimension == 'ARY' and ticker != 'S00'")
+    # S01 stopped reporting for 2019; S04's cash is worth more than its market value.
+    f = tables["fundamentals"]
+    f = f[~((f["ticker"] == "S01") & (f["dimension"] == "ARY")
+            & (f["calendardate"].dt.year == 2019))].copy()
+    f.loc[(f["ticker"] == "S04") & (f["dimension"] == "ART"), "cashneq"] = 1e13
+    tables["fundamentals"] = f
+    tables["tickers"].loc[tables["tickers"]["ticker"] == "S06", "industry"] = "REIT - Retail"
+    data = build_lake(tmp_path / "lake", tables)
+
+    # The sample's results span seven years, so five years on. Every company bar S00 had
+    # $1bn to $5bn of revenue in 2014 and 2015, and grew it 10% a year.
+    until = pd.Timestamp("2021-12-31")  # 2020's results were all in nine months before
+    base = company.base_rates(data, 1.2e9, 0.08, years=5, until=until)
+    started = int(ary["calendardate"].dt.year.isin([2014, 2015]).sum())
+    assert (base["low"], base["high"], base["since"]) == (1e9, 5e9, 2014)
+    assert base["started"] == started and base["reporting"] == started - 1  # S01's 2014
+    assert base["share"] == 1.0 and base["median"] == pytest.approx(0.1)
+    assert company.base_rates(data, 1.2e9, 0.12, years=5, until=until)["share"] == 0.0
+    spread = base["spread"].set_index("grew")
+    assert spread.loc["10% to 15%", "times"] == started - 1
+    assert spread.loc["10% to 15%", "share"] == 1.0 and spread["times"].sum() == started - 1
+    assert company.band_name(1e9, 5e9) == "$1bn to $5bn"
+    assert company.band_name(0, 250e6) == "under $250M"
+    # By default, only years whose fifth year after ended nine months before the latest
+    # close: 2020's hadn't, as far as this lake knows, so 2015 isn't counted.
+    assert company.base_rates(data, 1.2e9, 0.08, years=5)["started"] == started // 2
+
+    found = {**company.implied(data, "S01"), "base": base, "growth_needed": 0.08}
+    found["margin_at_median"] = company.margin_needed(found["value"], found["revenue"], 0.1,
+                                                      found["rate"])
+    said = company.describe_implied(found)[-1]
+    assert said.startswith(f"Of the {started} times since 2014 that a company had revenue of "
+                           f"$1bn to $5bn in a year, {started - 1} were still reporting 5 years "
+                           "on, and 100% of those had grown it 8.0% a year or more; at their "
+                           "median growth, +10.0% a year, the price needs a cash margin of ")
+    assert (company._few(0), company._few(0.004), company._few(0.25)) == ("none", "0.4%", "25%")
+    shrinking = company.describe_implied({**found, "growth_needed": -0.013})[-1]
+    assert "100% of those had done no worse than shrink it 1.3% a year;" in shrinking
+    # A REIT's spending is mostly buying property: not worked out.
+    assert company.implied(data, "S06")["unworked"].startswith("A REIT's spending")
+
+    # Cash worth more than the market value: the price assumes nothing of the business.
+    rich = company.implied(data, "S04")
+    assert rich["value"] < 0 and rich["unworked"].startswith("Its cash less its debt is more")
+    assert company.describe_implied(rich)[0].endswith(".") and len(
+        company.describe_implied(rich)) == 2
+
+
 def test_in_words_and_on_the_command_line(data, tmp_path, monkeypatch, capsys):
     lines = company.describe(data, "S00")
     text = " ".join(lines)
@@ -115,6 +228,8 @@ def test_in_words_and_on_the_command_line(data, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Stock 5" in out and "2020-12" in out and "converted to USD" in out
     assert "higher than on" in out and "P/E" in out
+    assert "What the price assumes" in out and "at the median of its past 5 fiscal years" in out
+    assert "10.8%  its usual" in out
     assert "What the signals say" in out and "  mom_12_1 " in out
     assert "The reports aren't indexed on this machine" in out
     assert "Against its peers" in out and ("Its peers, by what it is" in out

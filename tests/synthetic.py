@@ -115,7 +115,8 @@ def synthetic_tables(fund_drift=0.0004):
                  # Derived, so the random draws stay as they were.
                  "revenue": 2.5 * gp, "netinc": 0.7 * ebit, "ncfo": 0.9 * ebit, "fcf": 0.6 * ebit,
                  "opinc": 0.9 * ebit, "netinccmn": 0.7 * ebit, "roic": ebit / invested,
-                 "invcapavg": invested, "fxusd": 1.0}
+                 "invcapavg": invested, "intexp": 0.04 * ebit, "sbcomp": 0.05 * ebit,
+                 "fxusd": 1.0}
             )
             # Quarterly results for the Company tab: S00 is large, S05 reports at 30 to the
             # dollar. Fixed numbers, so the random draws above stay as they were.
@@ -194,6 +195,7 @@ def annual_results(k, ticker):
             "epsdil": 2.0 * fx, "dps": 0.5 * fx, "grossmargin": 0.4,
             "roic": -0.15 if k == 2 else 0.15,
             "invcapavg": (-1.0 if k == 2 else 1.0) * 0.2 * revenue * fx / 0.15,
+            "intexp": 0.01 * revenue * fx, "sbcomp": 0.02 * revenue * fx,
             "shareswadil": shares, "fxusd": fx})
     if k == 0:
         restated = {**rows[-2], "date": rows[-2]["date"] + pd.Timedelta(days=200),
