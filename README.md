@@ -47,9 +47,10 @@ company at a time, and the names you hold or watch. In order:
    years of results, its valuation against its own history, what the signals
    say of it, what its reports newly say, and whom it is connected to, on one
    page ([One company](#one-company)).
-7. **Peers by what a company is.** Its comparison table drawn from the
-   companies whose reports read like its own and from its customers and
-   suppliers, not from a sector code.
+7. **Peers by what a company is.** Built: its comparison table drawn from the
+   companies whose reports read like its own and the stocks that move like it,
+   with its customers, suppliers and the companies its reports name beside
+   them, not from a sector code ([One company](#one-company)).
 8. **What the price assumes.** The growth and margins today's price needs, set
    against what the company has done before.
 9. **This year's report against last year's.** Each report with its new
@@ -805,6 +806,21 @@ company on one page:
   of days in those years they were lower, and the share of stocks lower today.
   Apple at the close on 3 December 2026: a P/E of 38.1, higher than on 95% of
   days in its past ten years (median 27.5) and than 77% of stocks.
+- **Against its peers**, found by what it is rather than a sector code: the
+  companies whose annual reports describe a business most like its own, and the
+  stocks whose moves, the market's part aside, have been most like its own (a
+  correlation of 0.3 or more, among the ten closest), each with why. Beside them
+  its chain: the customers its report names, the suppliers whose reports name
+  it, and the companies its report names, or whose reports name it, twice or
+  more. Each has its market value, the past four quarters' revenue and its
+  growth, margins, return on invested capital, P/E, EV/EBITDA, P/S and the past
+  year's return, and in words the company is set against the median of its
+  peers. Coca-Cola at the close on 3 December 2026: Monster, Keurig Dr Pepper,
+  PepsiCo, Coca-Cola Consolidated and 11 more; an operating margin of 30.0%
+  against their median of 15.4%, the 2nd highest of 15, and a P/S of 8.0
+  against 2.8. UnitedHealth's peers are Molina, Elevance, Cigna, CVS and 8 more;
+  its revenue grew 3.3% on the year before against their median of 14.4%, the
+  3rd lowest of 13, and its P/E is 20.5 against 27.3.
 - **What the signals say**: every measure the Study tab can use, from momentum
   and value to insiders, the annual report, short interest, red flags and the
   model's score, at the latest close and a year before, each with the share of
@@ -835,6 +851,16 @@ What to keep in mind:
 - **A ratio below zero isn't meaningful.** A P/E while the company makes losses,
   or a P/B with equity below zero, is left out of the history and the
   comparisons, so "now" is empty while it lasts.
+- **A margin needs revenue above zero, and a return needs invested capital
+  above zero.** Sharadar's return on invested capital divides by the average
+  invested capital, which for some companies is below zero (Oscar Health's and
+  Privia Health's), so its sign means nothing; it is left out of the years and
+  the peers alike.
+- **Peers need the reports.** Who reads alike and who sells to whom are worked
+  out from the annual reports on the server; on the worker or the sample only
+  the stocks that move alike are peers, and the page says what it hasn't looked
+  at. A peer not priced in the ten days before the latest close is left out,
+  and named.
 - **A share count from before listing isn't compared.** It is often a private
   company's: Rivian's was 101,000 for 2020, before it listed, and 204 million for
   2021. The change against a year that ended before the first price is left
@@ -1882,7 +1908,7 @@ updated in place whenever its instructions or tools change in
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
-| `cg company TICKER` | One company: who it is, how the stock has done, ten years of results, its valuation against its own history and today's market, what the signals say of it, what its reports newly say, and whom it is connected to |
+| `cg company TICKER` | One company: who it is, how the stock has done, ten years of results, its valuation against its own history and today's market, against its peers, what the signals say of it, what its reports newly say, and whom it is connected to |
 | `cg filings customers [TICKER] [--build]` | Who sells to whom: the large customers reports name, their shares of revenue over the years, and the suppliers that depend on a company |
 | `cg filings quarterly [--fetch] [--build]` | Quarterly reports: fetch and read them, and the risks they add mid-year (`phrase --quarterly`, `themes --quarterly`) |
 | `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
