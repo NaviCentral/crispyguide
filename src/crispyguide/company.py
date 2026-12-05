@@ -20,6 +20,9 @@ These read what the server prepares from the lake and the filings:
                  stocks the models rank (the observatory's panel)
     reports      the risks its latest annual report newly says, by theme, and
                  those its quarterly reports have added (the filings index)
+    among_peers  its peers by what it is (the reports that read like its own, the
+                 stocks that move like it) and its customers and suppliers, each
+                 with the same figures as the company, against the peers' median
 
 Amounts are in US dollars: a company reporting in another currency is converted
 at Sharadar's rate for each year (fxusd), as the quarterly table is. A part the
@@ -63,7 +66,10 @@ SELECT reportperiod, date AS filed,
        cashneq / nullif(fxusd, 0) AS cashneq,
        epsdil / nullif(fxusd, 0) AS eps,
        dps / nullif(fxusd, 0) AS dps,
-       grossmargin, roic, shareswadil, fxusd
+       grossmargin,
+       -- A return on invested capital at or below zero means nothing.
+       CASE WHEN invcapavg > 0 THEN roic END AS roic,
+       shareswadil, fxusd
 FROM fundamentals WHERE ticker = $t AND dimension = 'ARY'
 -- One row a fiscal year: the report as first filed.
 QUALIFY row_number() OVER (PARTITION BY calendardate ORDER BY date) = 1
@@ -148,7 +154,8 @@ def annual(data: Dataset, ticker: str, years: int = YEARS) -> pd.DataFrame:
     """Up to `years` fiscal years, newest first, each as first reported: when it
     ended and was filed, revenue and its growth on the year before, gross,
     operating, net and free-cash-flow margins, free cash flow, return on invested
-    capital, net debt (debt less cash), diluted EPS, the dividend a share, and the
+    capital (where that capital is above zero), net debt (debt less cash), diluted
+    EPS, the dividend a share, and the
     diluted share count with its change. Amounts in US dollars.
 
     A share count from a year that ended before the stock listed is often a
@@ -578,6 +585,297 @@ def describe_reports(found: dict | None, most: int = THEMES_SHOWN) -> list[str]:
     else:
         lines.append(f"Its quarterly reports since {after} added no risk passage that its "
                      "annual report hadn't already said.")
+    return lines
+
+
+# ---------------------------------------------------------------- among its peers
+
+MOVES_ALIKE = 0.3  # the least correlation for a stock that moves like it to be a peer
+MOVES_LOOKED = 10  # how many of the stocks moving most like it are looked at
+NAMED_TIMES = 2  # a report naming another company this often or more links the two
+STALE_DAYS = 10  # a company not priced within this many days of the latest close is left out
+PEERS_SAID = 8  # peers named in words; the table has them all
+# The figures each company in the comparison has, and their names in words.
+COMPARED = {
+    "marketcap": "market value", "revenue": "revenue over the past four quarters",
+    "revenue_growth": "revenue growth", "gross_margin": "gross margin",
+    "operating_margin": "operating margin", "net_margin": "net margin",
+    "roic": "return on invested capital", "pe": "P/E", "evebitda": "EV/EBITDA", "ps": "P/S",
+    "return_1y": "return over the past year"}
+PERCENTS = {"revenue_growth", "gross_margin", "operating_margin", "net_margin", "roic",
+            "return_1y"}
+# Set against the median in words, in this order.
+SET_AGAINST = ("revenue_growth", "operating_margin", "roic", "pe", "evebitda", "ps",
+               "return_1y")
+
+TRAILING = """
+WITH f AS (
+    -- A margin is only a margin of revenue above zero, and a return only on invested
+    -- capital above zero.
+    SELECT ticker, calendardate,
+           revenue / nullif(fxusd, 0) AS revenue,
+           gp / CASE WHEN revenue > 0 THEN revenue END AS gross_margin,
+           opinc / CASE WHEN revenue > 0 THEN revenue END AS operating_margin,
+           netinccmn / CASE WHEN revenue > 0 THEN revenue END AS net_margin,
+           CASE WHEN invcapavg > 0 THEN roic END AS roic
+    FROM fundamentals WHERE dimension = 'ART' AND ticker IN (SELECT unnest($t))
+    -- One row a period: the figures as first reported.
+    QUALIFY row_number() OVER (PARTITION BY ticker, calendardate ORDER BY date) = 1)
+SELECT now.*,
+       CASE WHEN before.revenue > 0 AND now.revenue >= 0
+            THEN now.revenue / before.revenue - 1 END AS revenue_growth
+FROM f AS now LEFT JOIN f AS before
+  ON before.ticker = now.ticker AND before.calendardate = now.calendardate - INTERVAL 1 YEAR
+QUALIFY row_number() OVER (PARTITION BY now.ticker ORDER BY now.calendardate DESC) = 1
+"""
+
+
+def relations(ticker: str, kin=None, cust=None, moves=None) -> pd.DataFrame:
+    """Whom a company is compared with, and why, from what is known of what it is
+    rather than from a sector code.
+
+    Its peers: the companies whose annual reports describe a business most like its
+    own (kinship: `alike`, 0 to 1), and the stocks whose moves, the market's part
+    aside, have been most like its own (links: `correlation`, MOVES_ALIKE or more).
+    Its chain, the rest it deals with: the customers its report names (`customer`:
+    their share of its revenue, in percent, where given), the suppliers whose
+    reports name it (`supplier`: its share of theirs), and companies its report
+    names, or whose reports name it, NAMED_TIMES times or more (`named`,
+    `names_it`), which may be rivals, partners or buyers. A company that reads or
+    moves alike is a peer whatever else it is (Monster, Coca-Cola's supplier, is
+    its peer too), and its `why` says the rest. One row a company, `relation`
+    "peer" or "chain", `why` in words; peers found more ways first. Any of kin,
+    cust and moves may be None."""
+    from .observatory import links
+
+    ticker = ticker.upper()
+    found: dict[str, dict] = {}
+
+    def at(other: str) -> dict:
+        return found.setdefault(other, {
+            "ticker": other, "alike": math.nan, "correlation": math.nan, "named": 0,
+            "names_it": 0, "is_customer": False, "customer": math.nan,
+            "is_supplier": False, "supplier": math.nan})
+
+    if kin is not None:
+        for r in kin.peers[kin.peers["ticker"] == ticker].itertuples():
+            at(r.peer)["alike"] = float(r.alike)
+        sure = kin.mentions[kin.mentions["sure"].astype(bool)]
+        for r in sure[sure["ticker"] == ticker].itertuples():
+            at(r.names)["named"] = int(r.times)
+        for r in sure[sure["names"] == ticker].itertuples():
+            at(r.ticker)["names_it"] = int(r.times)
+    if cust is not None:
+        from .filings import customers
+
+        theirs = customers.one(cust, ticker)
+        for r in theirs["customers"].itertuples():
+            row = at(r.customer)
+            row["is_customer"] = True
+            row["customer"] = _larger(row["customer"], r.share)
+        for r in theirs["named_by"].itertuples():
+            row = at(r.ticker)
+            row["is_supplier"] = True
+            row["supplier"] = _larger(row["supplier"], r.share)
+    if moves is not None and ticker in set(moves.stocks["ticker"]):
+        for r in links.peers(moves, ticker, MOVES_LOOKED).itertuples():
+            if r.correlation >= MOVES_ALIKE:
+                at(r.ticker)["correlation"] = float(r.correlation)
+    found.pop(ticker, None)
+    columns = ["ticker", "relation", "why", "alike", "correlation", "named", "names_it",
+               "customer", "supplier"]
+    if not found:
+        return pd.DataFrame(columns=columns)
+    out = pd.DataFrame(list(found.values()))
+    dealt = out["is_customer"] | out["is_supplier"]
+    peer = out["alike"].notna() | out["correlation"].notna()
+    named = (out["named"] >= NAMED_TIMES) | (out["names_it"] >= NAMED_TIMES)
+    out["relation"] = np.select([peer, dealt | named], ["peer", "chain"], "")
+    out = out[out["relation"] != ""].copy()
+    out["why"] = [_why(r) for r in out.to_dict("records")]
+    out["ways"] = (out["alike"].notna().astype(int) + out["correlation"].notna().astype(int)
+                   + named.reindex(out.index).astype(int))
+    out["dealt"] = dealt.reindex(out.index)
+    out["linked"] = out[["named", "names_it"]].max(axis=1)
+
+    def ordered(relation: str, by: list[str]) -> pd.DataFrame:
+        return out[out["relation"] == relation].sort_values(
+            by, ascending=False, na_position="last", kind="stable")
+
+    # Peers found more ways first; in the chain, customers and suppliers by their
+    # share, then the companies only named, most named first.
+    out = pd.concat([ordered("peer", ["ways", "alike", "correlation"]),
+                     ordered("chain", ["dealt", "customer", "supplier", "linked"])])
+    return out[columns].reset_index(drop=True)
+
+
+def _larger(held: float, value) -> float:
+    """The larger of two shares, either of which may be missing."""
+    if value is None or pd.isna(value):
+        return held
+    return float(value) if pd.isna(held) else max(held, float(value))
+
+
+def _times(n: int) -> str:
+    return {1: "once", 2: "twice"}.get(n, f"{n} times")
+
+
+def _why(r: dict) -> str:
+    said = []
+    if pd.notna(r["alike"]):
+        said.append(f"reads alike {r['alike']:.2f}")
+    if pd.notna(r["correlation"]):
+        said.append(f"moves alike {r['correlation']:.2f}")
+    if r["is_customer"]:
+        said.append("its customer" + (f", {r['customer']:g}% of its revenue"
+                                      if pd.notna(r["customer"]) else ""))
+    if r["is_supplier"]:
+        said.append("its supplier" + (f", which gets {r['supplier']:g}% of its revenue from it"
+                                      if pd.notna(r["supplier"]) else ""))
+    if r["named"] >= NAMED_TIMES:
+        said.append(f"named {_times(r['named'])} in its report")
+    if r["names_it"] >= NAMED_TIMES:
+        said.append(f"names it {_times(r['names_it'])}")
+    return "; ".join(said)
+
+
+def figures(data: Dataset, tickers) -> pd.DataFrame:
+    """The figures COMPARED, for each of some stocks, one row a ticker: its name,
+    sector, industry, the day of its latest price (`priced`), market value in US
+    dollars, the past four quarters' revenue (as first reported, converted to US
+    dollars) and its growth on the four before, gross, operating and net margins
+    (of revenue above zero only), return on invested capital (where that capital is
+    above zero), P/E, EV/EBITDA and
+    P/S at the latest close (below zero not meaningful, so left out), and the
+    return, with dividends, over the past year."""
+    tickers = list(dict.fromkeys(t.upper() for t in tickers))
+    out = pd.DataFrame(index=pd.Index(tickers, name="ticker"),
+                       columns=["name", "sector", "industry", "priced", *COMPARED], dtype=object)
+    if not tickers:
+        return out
+    params = {"t": tickers}
+    if "tickers" in data.version:
+        named = data.query('SELECT ticker, name, sector, industry FROM tickers '
+                           'WHERE "table" = \'stocks\' AND ticker IN (SELECT unnest($t))',
+                           params).set_index("ticker")
+        out.update(named)
+    if "daily" in data.version:
+        daily = data.query(
+            "SELECT ticker, date AS priced, marketcap * 1e6 AS marketcap, pe, evebitda, ps "
+            "FROM daily WHERE ticker IN (SELECT unnest($t)) "
+            "QUALIFY row_number() OVER (PARTITION BY ticker ORDER BY date DESC) = 1",
+            params).set_index("ticker")
+        for column in ("pe", "evebitda", "ps"):  # below zero: losses, or no revenue
+            daily[column] = daily[column].where(daily[column] > 0)
+        out.update(daily)
+    if "fundamentals" in data.version:
+        out.update(data.query(TRAILING, params).set_index("ticker").drop(
+            columns="calendardate"))
+    prices = data.prices(tickers, "closeadj").reindex(columns=tickers)
+    if len(prices) > TRADING_DAYS:
+        out["return_1y"] = prices.iloc[-1] / prices.iloc[-1 - TRADING_DAYS] - 1
+    out["priced"] = pd.to_datetime(out["priced"])
+    for column in COMPARED:
+        out[column] = pd.to_numeric(out[column], errors="coerce")
+    return out
+
+
+def among_peers(data: Dataset, ticker: str, kin=None, cust=None, moves=None) -> dict:
+    """A company among its peers (see relations): `me`, its own figures; `peers` and
+    `chain`, the related companies still trading, as relations() orders them, each
+    with its figures; `median`, the peers' median of each figure; `left_out`, the
+    related companies no longer priced; `sources`, which of the three were at hand."""
+    ticker = ticker.upper()
+    related = relations(ticker, kin, cust, moves)
+    known = figures(data, [ticker, *related["ticker"]])
+    latest = data.calendar[-1]
+    trading = known["priced"] >= latest - pd.Timedelta(days=STALE_DAYS)
+    related = related.assign(trading=related["ticker"].map(trading).fillna(False).astype(bool))
+
+    def table(relation: str) -> pd.DataFrame:
+        rows = related[(related["relation"] == relation) & related["trading"]]
+        return rows.drop(columns="trading").merge(known.reset_index(), on="ticker",
+                                                   how="left")
+
+    peers = table("peer")
+    return {"ticker": ticker, "me": known.loc[ticker], "peers": peers, "chain": table("chain"),
+            "median": peers[list(COMPARED)].median(numeric_only=True).reindex(list(COMPARED)),
+            "left_out": related.loc[~related["trading"], "ticker"].tolist(),
+            "sources": {"reads alike": kin is not None, "customers": cust is not None,
+                        "moves alike": moves is not None}}
+
+
+def shown(column: str, value) -> str:
+    """A compared figure as the words and the command line show it."""
+    if value is None or pd.isna(value):
+        return "n/a"
+    if column in PERCENTS:
+        return f"{value:+.1%}" if column in ("revenue_growth", "return_1y") else f"{value:.1%}"
+    if column in ("marketcap", "revenue"):
+        return money(value)
+    return f"{value:.1f}"
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def standing(found: dict, column: str) -> str | None:
+    """Where the company stands on one figure among itself and its peers: "2nd highest
+    of 10", or from the bottom when it is in the lower half; None without a value."""
+    mine = found["me"][column]
+    if pd.isna(mine):
+        return None
+    others = found["peers"][column].dropna()
+    count = len(others) + 1
+    above = int((others > mine).sum())
+    if above < count / 2:
+        return f"{'the highest' if above == 0 else _ordinal(above + 1) + ' highest'} of {count}"
+    below = int((others < mine).sum())
+    return f"{'the lowest' if below == 0 else _ordinal(below + 1) + ' lowest'} of {count}"
+
+
+def describe_peers(found: dict) -> list[str]:
+    """A company among its peers (as among_peers gives it), in words."""
+    sources = found["sources"]
+    if not sources["reads alike"] and not sources["moves alike"]:
+        return ["Its peers come from the reports that read like its own and the stocks "
+                "that move like it, neither of which is worked out here."]
+    peers, chain = found["peers"], found["chain"]
+    gone = found["left_out"]
+    if peers.empty:
+        lines = ["No peers found: no report reads much like its own and no stock moves "
+                 "much like it."]
+    else:
+        lines = ["Its peers, by what it is rather than a sector code: " + "; ".join(
+            f"{r.ticker} ({r.why})" for r in peers.head(PEERS_SAID).itertuples())
+            + (f"; and {len(peers) - PEERS_SAID} more" if len(peers) > PEERS_SAID else "")
+            + "."]
+    if gone:
+        lines.append("Left out as no longer trading: " + ", ".join(gone[:6])
+                     + (f" and {len(gone) - 6} more" if len(gone) > 6 else "") + ".")
+    if len(peers):
+        median, me, against = found["median"], found["me"], []
+        for column in SET_AGAINST:
+            where = standing(found, column)
+            if where is None or pd.isna(median[column]):
+                continue
+            against.append(f"{COMPARED[column]} {shown(column, me[column])} against "
+                           f"{shown(column, median[column])}, {where}")
+        if against:
+            lines.append(f"Against the median of its {len(peers)} "
+                         + ("peer" if len(peers) == 1 else "peers") + ": "
+                         + "; ".join(against) + ".")
+    if len(chain):
+        lines.append("Its customers, suppliers and the companies its reports name most: "
+                     + "; ".join(f"{r.ticker} ({r.why})" for r in chain.head(6).itertuples())
+                     + (f"; and {len(chain) - 6} more" if len(chain) > 6 else "") + ".")
+    if not all(sources.values()):
+        missing = [name for name, held in (("the reports that read alike", sources["reads alike"]),
+                                           ("the stocks that move alike", sources["moves alike"]),
+                                           ("customers and suppliers", sources["customers"]))
+                   if not held]
+        lines.append("Not worked out here, so not looked at: " + ", ".join(missing) + ".")
     return lines
 
 

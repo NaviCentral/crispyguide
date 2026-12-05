@@ -105,12 +105,17 @@ def synthetic_tables(fund_drift=0.0004):
         fundamentals.extend(annual_results(k, ticker))
         for q in quarter_ends:
             ebit, equity, gp = rng.uniform(1e7, 2e8), rng.uniform(2e8, 1e9), rng.uniform(1e8, 5e8)
+            # S02's invested capital is below zero, as Sharadar's is for some companies,
+            # so its return on it means nothing.
+            invested = (equity + 1e8) * (-1.0 if k == 2 else 1.0)
             fundamentals.append(
                 {"ticker": ticker, "dimension": "ART", "calendardate": q,
                  "date": q + pd.Timedelta(days=40), "ebit": ebit, "debt": 2e8, "cashneq": 1e8,
                  "equity": equity, "gp": gp, "assets": 1e9,
                  # Derived, so the random draws stay as they were.
-                 "revenue": 2.5 * gp, "netinc": 0.7 * ebit, "ncfo": 0.9 * ebit, "fcf": 0.6 * ebit}
+                 "revenue": 2.5 * gp, "netinc": 0.7 * ebit, "ncfo": 0.9 * ebit, "fcf": 0.6 * ebit,
+                 "opinc": 0.9 * ebit, "netinccmn": 0.7 * ebit, "roic": ebit / invested,
+                 "invcapavg": invested, "fxusd": 1.0}
             )
             # Quarterly results for the Company tab: S00 is large, S05 reports at 30 to the
             # dollar. Fixed numbers, so the random draws above stay as they were.
@@ -186,7 +191,9 @@ def annual_results(k, ticker):
             "revenue": revenue * fx, "opinc": 0.2 * revenue * fx,
             "netinccmn": 0.15 * revenue * fx, "fcf": 0.12 * revenue * fx,
             "debt": 0.3 * revenue * fx, "cashneq": 0.1 * revenue * fx,
-            "epsdil": 2.0 * fx, "dps": 0.5 * fx, "grossmargin": 0.4, "roic": 0.15,
+            "epsdil": 2.0 * fx, "dps": 0.5 * fx, "grossmargin": 0.4,
+            "roic": -0.15 if k == 2 else 0.15,
+            "invcapavg": (-1.0 if k == 2 else 1.0) * 0.2 * revenue * fx / 0.15,
             "shareswadil": shares, "fxusd": fx})
     if k == 0:
         restated = {**rows[-2], "date": rows[-2]["date"] + pd.Timedelta(days=200),

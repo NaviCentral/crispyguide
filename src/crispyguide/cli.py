@@ -1301,13 +1301,63 @@ def cmd_company(settings, args) -> int:
         print("low and high: the 10th and 90th percentiles of its past ten years. A ratio "
               "below zero (losses) isn't meaningful and is left out.")
     if company.identity(data, args.ticker)["kind"] == "stock":
+        held = _company_sources(settings, data)
+        _company_peers(data, args.ticker, held)
         _company_signals(settings, data, args.ticker)
         _company_reports(settings, args.ticker)
-        _company_connections(settings, data, args.ticker)
+        _company_connections(data, args.ticker, held)
     return 0
 
 
-def _company_connections(settings, data, ticker: str) -> None:
+def _company_sources(settings, data) -> dict:
+    """What moves with what, who reads alike and names whom, and who sells to whom:
+    each loaded once (what moves with what is worked out first if stale, as `cg links`
+    does), or the reason it can't be."""
+    from .filings import customers, kinship
+    from .observatory import links
+
+    held = {}
+    for name, load in (("moves", lambda: links.load(data, settings.data_dir)),
+                       ("kin", lambda: kinship.load(settings.data_dir)),
+                       ("cust", lambda: customers.load(settings.data_dir))):
+        try:
+            held[name] = load()
+        except ValueError as exc:
+            held[name] = exc
+    return held
+
+
+def _sentence(exc: Exception) -> str:
+    text = str(exc)
+    return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
+
+
+def _company_peers(data, ticker: str, held: dict) -> None:
+    import textwrap
+
+    from . import company
+
+    def usable(name):
+        return None if isinstance(held[name], Exception) else held[name]
+
+    found = company.among_peers(data, ticker, usable("kin"), usable("cust"), usable("moves"))
+    print("\nAgainst its peers")
+    for line in company.describe_peers(found):
+        print(textwrap.fill(line, 96, subsequent_indent="  "))
+    if found["peers"].empty:
+        return
+    columns = ("revenue_growth", "operating_margin", "roic", "pe", "evebitda", "ps",
+               "return_1y")
+    heads = ("growth", "op. margin", "roic", "P/E", "EV/EBITDA", "P/S", "1 year")
+    print(f"\n{'':<8}{'market value':>13}" + "".join(f"{h:>11}" for h in heads))
+    rows = [(ticker.upper(), found["me"]), ("median", found["median"])]
+    rows += [(r["ticker"], r) for r in found["peers"].to_dict("records")]
+    for label, r in rows:
+        print(f"{label:<8}{company.shown('marketcap', r['marketcap']):>13}"
+              + "".join(f"{company.shown(c, r[c]):>11}" for c in columns))
+
+
+def _company_connections(data, ticker: str, held: dict) -> None:
     import textwrap
 
     from .filings import customers, kinship, trends
@@ -1315,14 +1365,16 @@ def _company_connections(settings, data, ticker: str) -> None:
 
     print("\nWhom it is connected to")
     lines = []
-    for say in (lambda: links.describe(links.load(data, settings.data_dir), ticker),
-                lambda: kinship.describe(kinship.load(settings.data_dir), ticker),
-                lambda: customers.describe(customers.load(settings.data_dir), ticker,
-                                           trends.companies(data)["name"])):
+    for name, say in (("moves", lambda h: links.describe(h, ticker)),
+                      ("kin", lambda h: kinship.describe(h, ticker)),
+                      ("cust", lambda h: customers.describe(h, ticker,
+                                                            trends.companies(data)["name"]))):
         try:
-            lines += say()
+            if isinstance(held[name], Exception):
+                raise held[name]
+            lines += say(held[name])
         except ValueError as exc:  # not worked out here, or not among those it covers
-            lines.append(f"{str(exc)[0].upper()}{str(exc)[1:]}.")
+            lines.append(_sentence(exc))
     for line in lines:
         print(textwrap.fill(line, 96, subsequent_indent="  "))
 
@@ -2009,8 +2061,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("company", help="one company: who it is, how the stock has done, ten "
                                        "years of results, its valuation against its own "
-                                       "history and today's market, and what the signals "
-                                       "say of it")
+                                       "history and today's market, against its peers, "
+                                       "and what the signals say of it")
     p.add_argument("ticker")
     p.set_defaults(fn=cmd_company)
 

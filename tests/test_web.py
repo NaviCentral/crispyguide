@@ -252,7 +252,7 @@ def _table_with(at, column: str) -> tuple[pd.DataFrame, dict]:
     raise AssertionError(f"no table with a {column} column")
 
 
-def test_company_page_shows_results_valuation_and_returns(start):
+def test_company_page_shows_results_valuation_and_returns(start, monkeypatch):
     run, _ = start
     at = run()
     by_label(at.text_input, "Ticker").set_value("S00").run()
@@ -276,7 +276,12 @@ def test_company_page_shows_results_valuation_and_returns(start):
     # The signals and the connections need what the scheduler prepares, and the reports
     # are indexed on the server: this page builds none of them, and says so.
     headed = [s.value for s in at.subheader]
-    assert headed.index("What the signals say") < headed.index("What its reports newly say")         < headed.index("Whom it is connected to") < headed.index("Quarterly results, as reported")
+    order = ["Valuation against its own history", "Against its peers", "What the signals say",
+             "What its reports newly say", "Whom it is connected to",
+             "Quarterly results, as reported"]
+    assert [headed.index(h) for h in order] == sorted(headed.index(h) for h in order)
+    assert any(m.value.startswith("Its peers come from the reports that read like its own")
+               for m in at.markdown)
     said = " ".join(c.value for c in at.caption)
     assert "aren't prepared yet" in said and "aren't indexed here" in said
     assert "isn't worked out from today's data yet" in said
@@ -313,6 +318,28 @@ def test_company_page_shows_results_valuation_and_returns(start):
     assert {"mom_12_1", "flg_warnings", "model_score"} <= set(signals["measure"])
     assert signals["rank"].dropna().between(0, 1).all() and signals["rank"].notna().any()
     assert not any("aren't prepared yet" in c.value for c in at.caption)
+
+    # Its peers, from what reads alike, sells to whom and moves alike (made up here: the
+    # sample lake has no reports), each with the company's own figures.
+    from test_company import peer_sources
+
+    from crispyguide.web import company_views
+
+    kin, cust, moves = peer_sources()
+    monkeypatch.setattr(company_views, "_peer_sources",
+                        lambda data, data_dir: (kin, cust, moves, "made up"))
+    by_label(at.text_input, "Ticker").set_value("S00").run()
+    assert not at.exception
+    assert any(m.value.startswith("Its peers, by what it is rather than a sector code: S01")
+               for m in at.markdown)
+    tables = [t for t in at.dataframe if "why" in json.loads(t.proto.columns)]
+    peers, chain = (t.value for t in tables)
+    assert peers["ticker"].tolist() == ["S00", "", "S01", "S02", "S04", "S11"]
+    assert peers["why"].iloc[:2].tolist() == ["this company", "of 4"]
+    assert peers["pe"].iloc[1] == pytest.approx(peers["pe"].iloc[2:].median())
+    assert chain["ticker"].tolist() == ["S09", "S10", "S05", "S06"]
+    columns = json.loads(tables[0].proto.columns)
+    assert columns["marketcap"]["label"] == "Market value ($bn)"
 
 
 def test_screener_ranks_with_a_trained_model(start):

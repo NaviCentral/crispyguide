@@ -117,6 +117,9 @@ def test_in_words_and_on_the_command_line(data, tmp_path, monkeypatch, capsys):
     assert "higher than on" in out and "P/E" in out
     assert "What the signals say" in out and "  mom_12_1 " in out
     assert "The reports aren't indexed on this machine" in out
+    assert "Against its peers" in out and ("Its peers, by what it is" in out
+                                           or "No peers found" in out)
+    assert "Not worked out here, so not looked at: the reports that read alike" in out
     assert "Whom it is connected to" in out and "Closest company: " in out
     assert "Who reads alike and who names whom hasn't been worked out yet" in out
     assert cli.main(["company", "XYZ"]) == 2
@@ -188,3 +191,113 @@ def test_the_signals_set_against_the_other_ranked_stocks(tmp_path, on_disk):
     assert quiet[0].startswith("The model ranks it in its middle fifth (score 0.45")
     assert len(quiet) == 1
     assert company.describe_signals(None)[0].startswith("Not among the stocks the models rank")
+
+
+# ---------------------------------------------------------------- among its peers
+
+
+def peer_sources():
+    """Who S00 is like, and who it deals with, as kinship, customers and links hold it.
+
+    Its report reads like S01's (0.40), S39's (0.35, delisted), S02's (0.30) and S04's;
+    it names S05 three times and S07 once, and S08 five times by one word alone (not
+    sure); S06's report names it twice. Its customer S09 brings in 30% of its revenue;
+    S10 gets 20% of its revenue from S00, and S02 names S00 as a customer without a
+    share. S11 moves with it (0.6), S01 too (0.5), S12 barely (0.2)."""
+    import numpy as np
+
+    from crispyguide.filings import customers, kinship
+    from crispyguide.observatory import links
+
+    kin = kinship.Kinship(
+        companies=pd.DataFrame(),
+        peers=pd.DataFrame({"ticker": ["S00"] * 4 + ["S01"],
+                            "peer": ["S01", "S39", "S02", "S04", "S00"], "rank": [1, 2, 3, 4, 1],
+                            "alike": [0.40, 0.35, 0.30, 0.20, 0.40], "peer_sector": None}),
+        mentions=pd.DataFrame({"ticker": ["S00", "S06", "S00", "S00"],
+                               "names": ["S05", "S00", "S07", "S08"], "times": [3, 2, 1, 5],
+                               "sure": [True, True, True, False]}),
+        names=pd.DataFrame(), meta={})
+    filed = pd.to_datetime(["2021-02-01"] * 3)
+    cust = customers.Customers(
+        links=pd.DataFrame({"ticker": ["S00", "S10", "S02"], "cik": [1, 2, 3],
+                            "accession": ["a0", "a10", "a2"], "filed": filed,
+                            "customer": ["S09", "S00", "S00"], "customer_cik": [9, 1, 1],
+                            "share": [30.0, 20.0, np.nan], "sentence": ["...", "...", "..."]}),
+        reports=pd.DataFrame({"ticker": ["S00", "S10", "S02"], "cik": [1, 2, 3],
+                              "accession": ["a0", "a10", "a2"], "filed": filed,
+                              "sentences": [1, 1, 1], "named": [1, 1, 1]}),
+        meta={})
+    z = np.zeros((4, 4))
+    z[0] = [1, 0, 0, 0]
+    z[1] = [0.5, 0.75 ** 0.5, 0, 0]
+    z[2] = [0.6, 0, 0.8, 0]
+    z[3] = [0.2, 0, 0, 0.96 ** 0.5]
+    moves = links.Links(
+        stocks=pd.DataFrame({"ticker": ["S00", "S01", "S11", "S12"], "name": "x",
+                             "sector": "Technology", "industry": "Things"}),
+        groups=pd.DataFrame(), responds=pd.DataFrame(), z=z, meta={"through": "2021-08-10"})
+    return kin, cust, moves
+
+
+def test_peers_by_what_a_company_is_and_its_chain_beside_them(data):
+    kin, cust, moves = peer_sources()
+    related = company.relations("s00", kin, cust, moves)
+    assert related["ticker"].tolist() == ["S01", "S39", "S02", "S04", "S11",  # peers
+                                          "S09", "S10", "S05", "S06"]  # its chain
+    assert (related["relation"] == "peer").sum() == 5
+    why = related.set_index("ticker")["why"]
+    assert why["S01"] == "reads alike 0.40; moves alike 0.50"  # found two ways: first
+    assert why["S02"] == "reads alike 0.30; its supplier"  # reads alike, so a peer
+    assert why["S11"] == "moves alike 0.60"
+    assert why["S09"] == "its customer, 30% of its revenue"
+    assert why["S10"] == "its supplier, which gets 20% of its revenue from it"
+    assert why["S05"] == "named 3 times in its report" and why["S06"] == "names it twice"
+    # S12 moves too little with it; S07 is named once; S08 by one word alone.
+    assert not {"S12", "S07", "S08"} & set(related["ticker"])
+
+    found = company.among_peers(data, "S00", kin, cust, moves)
+    assert found["left_out"] == ["S39"]  # delisted
+    peers = found["peers"]
+    assert peers["ticker"].tolist() == ["S01", "S02", "S04", "S11"]
+    assert found["chain"]["ticker"].tolist() == ["S09", "S10", "S05", "S06"]
+    known = company.figures(data, ["S00", "S01", "S02", "S04", "S11"])
+    assert found["median"]["pe"] == pytest.approx(known.loc[["S01", "S02", "S04", "S11"],
+                                                            "pe"].median())
+    trailing = synthetic_tables()["fundamentals"].query("ticker == 'S00' and dimension == 'ART'")
+    trailing = trailing.sort_values("calendardate")
+    assert found["me"]["revenue"] == pytest.approx(trailing["revenue"].iloc[-1])
+    assert found["me"]["revenue_growth"] == pytest.approx(
+        trailing["revenue"].iloc[-1] / trailing["revenue"].iloc[-5] - 1)
+    assert found["me"]["gross_margin"] == pytest.approx(0.4)  # gp is revenue / 2.5
+    assert company.figures(data, ["S03"]).loc["S03", "pe"] != company.figures(
+        data, ["S03"]).loc["S03", "pe"]  # losses: no P/E
+    # A return on invested capital below zero (S02's) means nothing, here and in the
+    # years table alike.
+    assert known.index[known["roic"].isna()].tolist() == ["S02"]
+    assert company.annual(data, "S02")["roic"].isna().all()
+    assert (company.annual(data, "S01")["roic"] == 0.15).all()
+    pe = known["pe"]
+    above = int((pe[["S01", "S02", "S04", "S11"]] > pe["S00"]).sum())
+    where = company.standing(found, "pe")
+    assert where.endswith(" of 5") and (("highest" in where) == (above < 2.5))
+
+    said = company.describe_peers(found)
+    assert said[0] == ("Its peers, by what it is rather than a sector code: S01 (reads alike "
+                       "0.40; moves alike 0.50); S02 (reads alike 0.30; its supplier); S04 "
+                       "(reads alike 0.20); S11 (moves alike 0.60).")
+    assert said[1] == "Left out as no longer trading: S39."
+    assert said[2].startswith("Against the median of its 4 peers: revenue growth ")
+    assert f"P/E {company.shown('pe', pe['S00'])} against " in said[2]
+    assert said[3].startswith("Its customers, suppliers and the companies its reports name "
+                              "most: S09 (its customer, 30% of its revenue); S10 (its supplier")
+    assert len(said) == 4
+
+    # Where only the moves are worked out (the worker, the sample), it says what it lacks.
+    alone = company.among_peers(data, "S00", moves=moves)
+    assert alone["peers"]["ticker"].tolist() == ["S11", "S01"]
+    assert company.describe_peers(alone)[-1] == (
+        "Not worked out here, so not looked at: the reports that read alike, customers and "
+        "suppliers.")
+    assert company.describe_peers(company.among_peers(data, "S00"))[0].startswith(
+        "Its peers come from the reports that read like its own")

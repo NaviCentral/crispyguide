@@ -84,7 +84,8 @@ def years_table(years: pd.DataFrame) -> tuple[pd.DataFrame, dict, str]:
         "operating_margin": pct("Operating margin"),
         "net_margin": pct("Net margin", "Net income to common shareholders, of revenue."),
         "fcf_margin": pct("FCF margin", "Free cash flow, of revenue."),
-        "roic": pct("ROIC", "Return on invested capital, as Sharadar works it out."),
+        "roic": pct("ROIC", "Return on invested capital, as Sharadar works it out; left out "
+                    "where invested capital is at or below zero."),
         "eps": st.column_config.NumberColumn("EPS (USD)", format="%,.2f",
                                              help="Diluted earnings per share."),
         "dps": st.column_config.NumberColumn("Dividend (USD)", format="%,.2f",
@@ -129,10 +130,98 @@ def company_tab(settings, con, tables, data: Dataset | None) -> None:
     if who["kind"] == "stock":
         _results(found["years"])
         _valuation(found["history"], found["summary"])
+        _peers(data, settings.data_dir, symbol)
         _signals(data, settings.data_dir, symbol)
         _reports(settings.data_dir, symbol)
         _connections(data, settings.data_dir, symbol)
         _quarters(con, tables, symbol)
+
+
+def _peer_sources(data: Dataset, data_dir) -> tuple:
+    """Who reads alike, who sells to whom and what moves with what, as the Connections
+    tab holds them (None for any not worked out here), and a key that changes with
+    any of them."""
+    from crispyguide.filings import customers, kinship
+    from crispyguide.observatory import links, measures
+    from crispyguide.web import connections_views as cv
+
+    def stamp(file) -> str:
+        return str(file.stat().st_mtime) if file.exists() else "0"
+
+    kin_file = kinship.folder(data_dir) / "kinship.json"
+    cust_file = customers.links_folder(data_dir) / "customers.json"
+    try:
+        kin = cv._kinship(str(data_dir), stamp(kin_file))
+    except ValueError:
+        kin = None
+    try:
+        cust = cv._customers(str(data_dir), stamp(cust_file))
+    except ValueError:
+        cust = None
+    moves = None
+    links_key = json.dumps(measures.stamp(data), sort_keys=True)
+    if links.ready(data, data_dir):
+        moves = cv._links(data, str(data_dir), links_key)
+    key = json.dumps([data.version, stamp(kin_file), stamp(cust_file),
+                      links_key if moves is not None else None], sort_keys=True)
+    return kin, cust, moves, key
+
+
+@st.cache_data(max_entries=40, show_spinner=False)
+def _among(_data: Dataset, ticker: str, key: str, _kin, _cust, _moves) -> dict:
+    return company.among_peers(_data, ticker, _kin, _cust, _moves)
+
+
+def _peers(data: Dataset, data_dir, symbol: str) -> None:
+    st.subheader("Against its peers")
+    kin, cust, moves, key = _peer_sources(data, data_dir)
+    found = _among(data, symbol, key, kin, cust, moves)
+    for line in company.describe_peers(found):
+        st.markdown(_plain(line))
+    if len(found["peers"]):
+        me = {**found["me"].to_dict(), "ticker": symbol, "why": "this company"}
+        middle = {**found["median"].to_dict(), "ticker": "", "name": "Median of its peers",
+                  "why": f"of {len(found['peers'])}"}
+        _peer_table(pd.concat([pd.DataFrame([me, middle]), found["peers"]], ignore_index=True),
+                    "peers")
+    if len(found["chain"]):
+        st.markdown("**Its customers, suppliers and the companies its reports name**")
+        _peer_table(found["chain"], "chain")
+    st.caption(
+        "Peers are the companies whose annual reports describe a business most like its own "
+        "(\"reads alike\", 0 to 1), and the stocks whose weekly moves, the market's part "
+        f"taken out, have gone with its own (\"moves alike\", a correlation of "
+        f"{company.MOVES_ALIKE} or more); not a sector code. Customers and suppliers are "
+        "from the shares of revenue reports give; a company named "
+        f"{company.NAMED_TIMES} or more times may be a rival, a partner or a buyer. "
+        "Revenue and margins are the past four quarters as first reported, in dollars; the "
+        "ratios are at the latest close, any below zero left out.")
+
+
+def _peer_table(frame: pd.DataFrame, key: str) -> None:
+    shown = frame.assign(marketcap=frame["marketcap"] / 1e9, revenue=frame["revenue"] / 1e9)
+
+    def percent(label: str, help: str | None = None):
+        return st.column_config.NumberColumn(label, format="percent", help=help)
+
+    def ratio(label: str):
+        return st.column_config.NumberColumn(label, format="%.1f")
+
+    st.dataframe(shown, hide_index=True, key=f"company.{key}", column_order=[
+        "ticker", "name", "why", "marketcap", "revenue", "revenue_growth", "gross_margin",
+        "operating_margin", "net_margin", "roic", "pe", "evebitda", "ps", "return_1y"],
+        column_config={
+            "ticker": "Ticker", "name": "Company", "why": st.column_config.Column(
+                "Why", width="medium"),
+            "marketcap": st.column_config.NumberColumn("Market value ($bn)", format="%.1f"),
+            "revenue": st.column_config.NumberColumn("Revenue ($bn)", format="%.2f",
+                                                     help="The past four quarters."),
+            "revenue_growth": percent("Growth"), "gross_margin": percent("Gross margin"),
+            "operating_margin": percent("Operating margin"), "net_margin": percent("Net margin"),
+            "roic": percent("ROIC", "Return on invested capital; left out where invested "
+                            "capital is at or below zero."),
+            "pe": ratio("P/E"), "evebitda": ratio("EV/EBITDA"),
+            "ps": ratio("P/S"), "return_1y": percent("1 year")})
 
 
 @st.cache_data(max_entries=40, show_spinner=False)
