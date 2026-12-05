@@ -43,9 +43,10 @@ Where it is going, in order:
 Those look across the market. Next is the other half of an analyst's day: one
 company at a time, and the names you hold or watch. In order:
 
-6. **One company, all of it.** The Ticker tab becomes a company page: ten years
-   of results, its valuation against its own history, what the signals say of
-   it, what its reports newly say, and whom it is connected to. In progress.
+6. **One company, all of it.** Built: who it is, how the stock has done, ten
+   years of results, its valuation against its own history, what the signals
+   say of it, what its reports newly say, and whom it is connected to, on one
+   page ([One company](#one-company)).
 7. **Peers by what a company is.** Its comparison table drawn from the
    companies whose reports read like its own and from its customers and
    suppliers, not from a sector code.
@@ -784,6 +785,79 @@ cg findings drop NAME
 
 Findings live in `data/findings.db`. Like the portfolio and the track record,
 it can't be recomputed, so include it in backups.
+
+## One company
+
+The **Company** tab (and `cg company TICKER`) gathers what is known of one
+company on one page:
+
+- **Who it is**: sector, industry, exchange, where it is based, when it was first
+  priced, and links to its website and its SEC filings.
+- **How the stock has done**: its price, or the growth of $100 against SPY with
+  dividends reinvested, over a year, five, ten or all of it; returns over a
+  month to five years beside SPY's; the past year's volatility and beta.
+- **Ten years of results**, each year as first reported: revenue and its growth,
+  gross, operating, net and free-cash-flow margins, return on invested capital,
+  net debt, EPS, the dividend, and the change in the diluted share count
+  (buybacks below zero, dilution above), with a chart of the margins.
+- **Its valuation against its own history**: P/E, EV/EBITDA, EV/EBIT, P/S and
+  P/B now, their median and 10th to 90th percentiles over ten years, the share
+  of days in those years they were lower, and the share of stocks lower today.
+  Apple at the close on 3 December 2026: a P/E of 38.1, higher than on 95% of
+  days in its past ten years (median 27.5) and than 77% of stocks.
+- **What the signals say**: every measure the Study tab can use, from momentum
+  and value to insiders, the annual report, short interest, red flags and the
+  model's score, at the latest close and a year before, each with the share of
+  the stocks the models rank that it is higher than. In words: where the model
+  ranks it, any warnings in force, and the measures on which it is in the top or
+  bottom tenth. Apple on 3 December 2026: the model's middle fifth (0.54) of
+  1,764 stocks, one warning (its risk factors much rewritten), and among the
+  lowest tenth for volatility and for the share of its stock sold short.
+- **What its reports newly say**: the risk passages in its latest annual report
+  that nothing in the report before comes close to in meaning, the least like
+  anything before first, each with the theme the Reports tab sorted it into and
+  how many companies added to that theme this year against the five years
+  before; then the risks its quarterly reports added since the annual report
+  before that, so a risk first raised mid-year shows where it was raised.
+  Nvidia's annual report of February 2026 newly says 15 passages, the least
+  like anything before on the partnership with OpenAI it was then negotiating;
+  its 10-Q of August 2026 adds guarantees of leases at the PORTS Technology
+  Campus, and what follows if OpenAI doesn't perform its obligations.
+- **Whom it is connected to**: the stocks whose moves have been most like its
+  own, the companies whose annual reports read most like it, those its report
+  names and those naming it, and its large customers and the companies that
+  name it as theirs. Nvidia is named as a large customer by Fabrinet (16.3% of
+  its revenue); Skyworks' report names Qorvo 38 times.
+- **Its quarterly results**, as reported, for the past three years.
+
+What to keep in mind:
+
+- **A ratio below zero isn't meaningful.** A P/E while the company makes losses,
+  or a P/B with equity below zero, is left out of the history and the
+  comparisons, so "now" is empty while it lasts.
+- **A share count from before listing isn't compared.** It is often a private
+  company's: Rivian's was 101,000 for 2020, before it listed, and 204 million for
+  2021. The change against a year that ended before the first price is left
+  out.
+- **Other currencies are converted** at Sharadar's rate for each year, and the
+  page says so. A foreign company's figures come from its 20-F or 40-F, which
+  may lack some (Taiwan Semiconductor's has no diluted share count).
+- **The signals cover only the stocks the models rank**: ordinary US common
+  stock of at least $5 a share, $300M of market value and $2M traded a day,
+  without financials and real estate. Taiwan Semiconductor (an ADR) and
+  JPMorgan aren't among them, and the page says so.
+- **A tie isn't an extreme.** Most stocks have no insider buyers, so having none
+  doesn't put a stock in the bottom tenth: that needs a value lower than nine in
+  ten of the others.
+- **The page prepares nothing itself.** The measures and what moves with what
+  are prepared by the scheduler each morning, and the reports' index, themes and
+  connections once a month on the server; a part not yet prepared says so. The
+  reports are indexed only on the server, so on the worker or the sample those
+  parts say that instead.
+
+```
+cg company AAPL     # all of it, as text
+```
 
 ## Research
 
@@ -1808,6 +1882,7 @@ updated in place whenever its instructions or tools change in
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
+| `cg company TICKER` | One company: who it is, how the stock has done, ten years of results, its valuation against its own history and today's market, what the signals say of it, what its reports newly say, and whom it is connected to |
 | `cg filings customers [TICKER] [--build]` | Who sells to whom: the large customers reports name, their shares of revenue over the years, and the suppliers that depend on a company |
 | `cg filings quarterly [--fetch] [--build]` | Quarterly reports: fetch and read them, and the risks they add mid-year (`phrase --quarterly`, `themes --quarterly`) |
 | `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
