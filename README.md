@@ -28,7 +28,8 @@ Where it is going, in order:
    issuance and warnings, and whatever is furthest from normal
    ([What is changing](#what-is-changing)).
 3. **What companies are saying.** Built: how many companies' annual reports
-   use a phrase, year by year, and which newly written risks are spreading
+   use a phrase, year by year, and which newly written risks are spreading;
+   from the quarterly reports, both again quarter by quarter
    ([What companies are saying](#what-companies-are-saying)).
 4. **How things are connected.** Built: stocks that move together, what each
    responds to among rates, credit, oil, gold and the dollar, and companies
@@ -342,6 +343,76 @@ cg filings phrase "going concern" --section risk
 cg filings themes                    # the themes spreading most; --fading for the reverse
 cg filings theme 98                  # one theme: years, typical passages, first movers
 cg filings themes --name             # have Claude title the themes not titled before
+```
+
+**Quarter by quarter.** An annual report speaks once a year, and most arrive by
+March. The quarterly reports (10-Q) fill in the year between: 242,722 of them
+from 7,907 companies, 2006 to now. The Reports tab has a switch for each of the
+two things read from them, and a theme's page charts it quarter by quarter.
+
+*A phrase through management's discussion.* Each company is counted once a
+quarter, by its quarterly report or, in the quarter it is filed, its annual
+report. Of the companies reporting each quarter (3,395 so far in 2026Q4):
+
+| Phrase | Before | When it moved | 2026Q4 |
+|---|---|---|---|
+| covid-19 | 0.0% in 2019Q4 | 8.5% in 2020Q1, 95.1% in 2020Q2 | 4.6% |
+| tariff* | 12.3% in 2024Q4 | 24.3% in 2025Q1, 57.5% in 2025Q2 | 52.7% |
+| government shutdown | 1.0% in 2025Q3 | 10.1% in 2025Q4, back to 3.6% in 2026Q1 | 3.0% |
+| artificial intelligence | 2.7% in 2019Q4 | 6.1% in 2023Q4, 10.4% in 2024Q4, 19.3% in 2026Q2 | 21.7% |
+
+*Risks added mid-year.* Most quarterly reports say in a line that their risk
+factors haven't changed materially. Of the 222,521 that could be set against an
+annual report of the company's, 74,440 (33%) write them out, and 49,957 (22%)
+add at least one passage that is in neither the latest annual report nor the
+quarterly reports since: 370,901 passages in all. In a usual year about one
+quarterly report in five adds something; in 2008 it was 30%, and in 2020, 48%.
+Each added passage goes to the nearest of the annual reports' 300 themes, and a
+theme's share is the companies adding to it in a quarter, of those whose report
+could be compared. "Usual" is the same quarter of the three years before, since
+the quarters aren't alike: about 500 quarterly reports can be compared in a
+first quarter, when the annual reports are filed, against 3,300 in the others,
+so a first quarter's shares rest on few companies.
+
+| Spreading most in 2026Q4 | Share | Usual |
+|---|---|---|
+| Milestone, royalty and financing payment obligations | 1.6% | 0.4% |
+| Pending deals failing to close | 2.4% | 1.3% |
+| Credit agreement covenants and default | 1.5% | 0.6% |
+| Acquisition integration and hidden liabilities | 1.3% | 0.4% |
+| Shareholder dilution from new stock issuance | 1.5% | 0.8% |
+| Funding needs and going concern doubts | 1.1% | 0.5% |
+| Access to additional capital | 1.3% | 0.7% |
+| Company use of AI | 1.1% | 0.5% |
+
+What the quarters add is timing. 13.5% of companies added a tariff risk
+(theme 83) in a quarterly report filed in 2025Q2, against 0.1% in 2024Q4: most
+of a year before their next annual report could say so. By 2026 it was in the
+annual reports, and about 1% a quarter add it.
+
+What to keep in mind:
+
+- **A quarter is when the reports were filed.** 2026Q4 holds mostly reports on
+  the quarter to September, and it isn't over.
+- **The phrase is searched in the discussion only.** Most quarterly reports
+  leave their risk factors out, so they aren't searched, and the shares are
+  below the annual ones, which search both sections.
+- **A spike a year ago looks like fading now.** The two themes about government
+  shutdowns are among those fading most in 2026Q4, because 2025Q4 had a
+  shutdown in it.
+- **The shares are small.** 1% of a quarter's companies is about 30 of them, so
+  only themes that at least 10 companies added to are ranked, and the passages
+  are worth reading. The ranking takes in some boilerplate: "Introductory risk
+  factor disclaimers" is third, because a company writing its risk factors out
+  writes their preamble too.
+- **Not every quarterly report can be compared.** 20,201 (8%) have no annual
+  report of the company's held from the 400 days before them (a company's first
+  quarters after listing, for one), and are left out of the shares.
+
+```
+cg filings phrase --quarterly "tariff*"   # quarter by quarter, through the discussion
+cg filings themes --quarterly             # what the latest quarter's reports added; --fading
+cg filings theme 83                       # one theme, with its last twelve quarters
 ```
 
 ### How things are connected
@@ -1003,9 +1074,32 @@ name a customer on the server's disk (645 MB, `data/filings/business/`); after
 that only new reports are read, and finding the links again takes about three
 minutes. The links go into the lake as `customer_links`.
 
+**The quarterly reports** are a corpus of their own, under `filings/quarterly/`
+on the NAS, for the same companies from 2006 on, and need the annual index and
+themes first:
+
+```
+cg filings quarterly --fetch   # download the 10-Qs not yet held (resumes; needs CG_SEC_CONTACT)
+cg filings quarterly --build   # read them, find the risks each adds, count them by theme
+cg filings quarterly           # what is held and read
+```
+
+The first fetch took 17 hours and 253,788 requests to the SEC for 242,722
+reports (about 25 GB), 3,063 of them found under a company's earlier SEC number
+as the annual reports are. `--build` reads each report once from the NAS for its
+discussion and its risk factors, kept on the server's disk (2.1 GB,
+`data/filings/quarterly/`; all of them took 31 minutes), then judges what each
+adds. A risk passage is said before when 60% of its runs of five words are in
+the company's latest annual report, filed within the 400 days before, or in its
+quarterly reports since; the rest are embedded and set against that annual
+report's passage vectors and what the year's earlier quarters added, with the
+same closeness as the annual comparison. Judging all of them took 28 minutes on
+the server (Metal); after that only new reports are read and judged.
+
 **Once a month, all of it.** `cg filings refresh` runs every step in order:
 fetch (with the reports under earlier SEC numbers, below), embed, measure,
-index, themes, names, customers, kinship. The scheduler runs it once a month in a process
+index, themes, names, customers, quarters (the new quarterly reports fetched,
+read, judged and counted), kinship. The scheduler runs it once a month in a process
 of its own, after the day's other work, and writes what it did to
 `data/filings/refresh.log`; `cg filings status` says when it last finished. A
 step that fails stops the run and is recorded, and the scheduler tries again
@@ -1682,6 +1776,7 @@ updated in place whenever its instructions or tools change in
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
 | `cg filings customers [TICKER] [--build]` | Who sells to whom: the large customers reports name, their shares of revenue over the years, and the suppliers that depend on a company |
+| `cg filings quarterly [--fetch] [--build]` | Quarterly reports: fetch and read them, and the risks they add mid-year (`phrase --quarterly`, `themes --quarterly`) |
 | `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
 | `cg portfolio ACTION` | Accounts, snapshots, Webull imports, holdings, trade lists |
 | `cg ask "QUESTION" [--continue SESSION]` | Ask in plain English (needs `ANTHROPIC_API_KEY`) |
