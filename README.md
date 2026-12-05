@@ -51,8 +51,9 @@ company at a time, and the names you hold or watch. In order:
    companies whose reports read like its own and the stocks that move like it,
    with its customers, suppliers and the companies its reports name beside
    them, not from a sector code ([One company](#one-company)).
-8. **What the price assumes.** The growth and margins today's price needs, set
-   against what the company has done before.
+8. **What the price assumes.** Built: the growth and margins today's price
+   needs, set against what the company has done before and how often companies
+   its size have done as much ([One company](#one-company)).
 9. **This year's report against last year's.** Each report with its new
    passages marked and its dropped ones struck through.
 10. **Segments and countries.** Revenue by line of business and by region, from
@@ -806,6 +807,25 @@ company on one page:
   of days in those years they were lower, and the share of stocks lower today.
   Apple at the close on 3 December 2026: a P/E of 38.1, higher than on 95% of
   days in its past ten years (median 27.5) and than 77% of stocks.
+- **What the price assumes**: a discounted cash flow run backwards. The
+  business, its market value and its debt less its cash, is taken to be worth
+  the cash it will make. Its cash margin is free cash flow before interest and
+  after the pay it gives in shares, of revenue, and its usual one is the median
+  of its past five fiscal years. At that margin the price gives the growth a
+  year its revenue needs for ten years, slowing to 2.5% a year for ever after,
+  each year discounted at the 10-year Treasury yield and 4 points. Set against
+  it: its growth over three, five and ten years, the margin the price needs at
+  its growth of the past five, and how often companies with as much revenue
+  have grown that fast over ten years since 1993, from Sharadar's annual results
+  with delisted companies. A grid gives the growth needed at other margins and
+  at a point more or less of discount. Coca-Cola at the close on 3 December
+  2026, discounted at 9.1%: at its usual cash margin of 23.1% the price needs
+  revenue to grow 14.0% a year for ten years, against 7.7% a year over its past
+  five; of the 1,634 times a company with $25bn to $100bn of revenue was still
+  reporting ten years on, 3% had grown that fast. Nvidia's price needs 11.6% a
+  year at its margin of 38.9%, which 3% of companies with over $100bn of revenue
+  have managed; at their median growth, 1.4% a year, it would need a margin of
+  83.8%. UnitedHealth's is met even if its revenue shrinks 1.3% a year.
 - **Against its peers**, found by what it is rather than a sector code: the
   companies whose annual reports describe a business most like its own, and the
   stocks whose moves, the market's part aside, have been most like its own (a
@@ -856,6 +876,20 @@ What to keep in mind:
   invested capital, which for some companies is below zero (Oscar Health's and
   Privia Health's), so its sign means nothing; it is left out of the years and
   the peers alike.
+- **The discount rate is a choice.** The 10-year Treasury yield and 4 points is
+  a rate for the market as a whole, not the company's own cost of capital. The
+  grid shows a point either side: for Coca-Cola, each point moves the growth
+  needed by 2.3 to 2.4 points.
+- **Pay in shares is counted as pay.** Taking it off is why Snowflake's and
+  Amazon's cash margins are below zero over their past five years. At such a
+  margin no growth gives the price, and the page says the price counts on the
+  margin rising, with the margin it needs at the company's past growth.
+- **Not for banks, insurers or REITs.** A bank's debt is part of its business,
+  and a REIT's spending on property is mostly buying more of it, so free cash
+  flow says little of what either is worth; the page says so instead.
+- **The base rates count those still reporting.** A company bought, merged or
+  failed within ten years is counted as starting but left out of the shares,
+  and the bands are in dollars of the day, not adjusted for inflation.
 - **Peers need the reports.** Who reads alike and who sells to whom are worked
   out from the annual reports on the server; on the worker or the sample only
   the stocks that move alike are peers, and the page says what it hasn't looked
@@ -1908,7 +1942,7 @@ updated in place whenever its instructions or tools change in
 | `cg track list` / `record` / `show` / `add` / `stop` | Forward tracking of strategies |
 | `cg filings status` / `fetch` / `measure` / `embed` / `study` | Annual reports from the SEC: how their wording changes, and whether it matters |
 | `cg filings index` / `phrase "TEXT"` / `themes` / `theme N` / `kinship [TICKER]` | What the reports say: a phrase over the years, risks that are spreading, who reads alike and who names whom |
-| `cg company TICKER` | One company: who it is, how the stock has done, ten years of results, its valuation against its own history and today's market, against its peers, what the signals say of it, what its reports newly say, and whom it is connected to |
+| `cg company TICKER` | One company: who it is, how the stock has done, ten years of results, its valuation against its own history and today's market, what the price assumes, against its peers, what the signals say of it, what its reports newly say, and whom it is connected to |
 | `cg filings customers [TICKER] [--build]` | Who sells to whom: the large customers reports name, their shares of revenue over the years, and the suppliers that depend on a company |
 | `cg filings quarterly [--fetch] [--build]` | Quarterly reports: fetch and read them, and the risks they add mid-year (`phrase --quarterly`, `themes --quarterly`) |
 | `cg filings refresh` | Every filings step, start to finish (the scheduler runs it monthly) |
