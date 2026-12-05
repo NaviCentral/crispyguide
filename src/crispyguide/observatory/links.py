@@ -350,7 +350,7 @@ def describe(links: Links, ticker: str) -> list[str]:
     before = row.get("like_before")
     if isinstance(before, str) and isinstance(row["like"], str) and before != row["like"]:
         lines.append(f"A year earlier it traded most like {before}.")
-    if group is None:
+    if group is None or group["stocks"] < 2:  # a group of one is the stock alone
         lines.append("It moves with no group of stocks in particular.")
     else:
         lines.append(f"It sits in a group of {group['stocks']} stocks that move together, "

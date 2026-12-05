@@ -47,7 +47,7 @@ def test_app_renders_every_tab(start):
     at = run()
     assert not at.exception
     top = ["Market", "Study", "Reports", "Connections", "Portfolio", "Ask", "Screener",
-           "Backtest", "Track record", "Ticker", "SQL", "Data health"]
+           "Backtest", "Track record", "Company", "SQL", "Data health"]
     labels = [t.label for t in at.tabs]  # tabs within a tab are listed too
     assert [label for label in labels if label in top] == top
     assert {"Study a condition", "Findings", "What a condition can use"} <= set(labels)
@@ -214,7 +214,7 @@ def test_ask_favourites_and_history(start, monkeypatch):
 
 
 def _quarters(at) -> tuple[pd.DataFrame, dict]:
-    """The Ticker tab's quarterly table and its column settings, by column name."""
+    """The Company tab's quarterly table and its column settings, by column name."""
     for table in at.dataframe:
         columns = json.loads(table.proto.columns or "{}")
         if "fiscalperiod" in columns:
@@ -226,7 +226,7 @@ def _quarters(at) -> tuple[pd.DataFrame, dict]:
     ("S00", "USD M", 10_000, False),  # $10 billion a quarter, in millions
     ("S05", "USD K", 100_000, True),  # reports at 30 to the dollar; $100 million, in thousands
 ])
-def test_ticker_tab_names_units_and_separates_thousands(start, symbol, unit, revenue, note):
+def test_company_tab_names_units_and_separates_thousands(start, symbol, unit, revenue, note):
     run, _ = start
     at = run()
     by_label(at.text_input, "Ticker").set_value(symbol).run()
@@ -242,6 +242,77 @@ def test_ticker_tab_names_units_and_separates_thousands(start, symbol, unit, rev
     assert any("another currency" in c.value for c in at.caption) == note
     assert any(layer.get("encoding", {}).get("y", {}).get("axis", {}).get("format") == "$,.2~f"
                for spec in chart_specs(at) for layer in spec.get("layer", []))  # the price
+
+
+def _table_with(at, column: str) -> tuple[pd.DataFrame, dict]:
+    for table in at.dataframe:
+        columns = json.loads(table.proto.columns or "{}")
+        if column in columns:
+            return table.value, columns
+    raise AssertionError(f"no table with a {column} column")
+
+
+def test_company_page_shows_results_valuation_and_returns(start):
+    run, _ = start
+    at = run()
+    by_label(at.text_input, "Ticker").set_value("S00").run()
+    assert not at.exception
+    assert any(s.value == "Stock 0 (S00)" for s in at.subheader)
+    tiles = {m.label: m.value for m in at.metric}
+    assert {"Past year", "Market value", "P/E", "Revenue, year to 2020-12"} <= set(tiles)
+    assert tiles["Revenue, year to 2020-12"] == "$70.9bn"
+
+    years, columns = _table_with(at, "revenue_growth")
+    assert columns["revenue"]["label"] == "Revenue (USD M)"
+    assert years["revenue"].iloc[0] == pytest.approx(4e10 * 1.1 ** 6 / 1e6)
+    assert years["revenue_growth"].iloc[0] == pytest.approx(0.1)
+    assert columns["shares"]["hidden"] is True
+    summary, columns = _table_with(at, "own")
+    assert list(summary["label"]) == ["P/E", "EV/EBITDA", "EV/EBIT", "P/S", "P/B"]
+    assert columns["own"]["label"] == "Higher than on"
+    returns, _ = _table_with(at, "difference")
+    assert list(returns["period"]) == ["1 month", "3 months", "1 year"]
+    assert any("Each year as first reported" in c.value for c in at.caption)
+    # The signals and the connections need what the scheduler prepares, and the reports
+    # are indexed on the server: this page builds none of them, and says so.
+    headed = [s.value for s in at.subheader]
+    assert headed.index("What the signals say") < headed.index("What its reports newly say")         < headed.index("Whom it is connected to") < headed.index("Quarterly results, as reported")
+    said = " ".join(c.value for c in at.caption)
+    assert "aren't prepared yet" in said and "aren't indexed here" in said
+    assert "isn't worked out from today's data yet" in said
+    assert "hasn't been worked out yet" in said  # who reads alike
+    assert "customers reports name haven't been worked out yet" in said
+
+    # Against SPY: two lines, each growing from $100.
+    at.radio(key="company.view").set_value("Against SPY").run()
+    assert not at.exception
+    assert any("Growth of $100" in m.value for m in at.markdown)
+
+    # A loss-maker's P/E isn't meaningful; a fund has no results; an unknown symbol says so.
+    by_label(at.text_input, "Ticker").set_value("S03").run()
+    assert {m.label: m.value for m in at.metric}["P/E"] == "n/m"
+    by_label(at.text_input, "Ticker").set_value("SPY").run()
+    assert not at.exception
+    assert not any(s.value == "Ten years of results" for s in at.subheader)
+    by_label(at.text_input, "Ticker").set_value("XYZ").run()
+    assert any("No XYZ in the lake" in w.value for w in at.warning)
+
+    # Once the scheduler has prepared them, set against the other ranked stocks.
+    from crispyguide.observatory import links
+    from crispyguide.research.data import Dataset
+
+    _, data_dir = start
+    links.refresh(Dataset(data_dir / "lake"), data_dir)  # the measures first, then the links
+    by_label(at.text_input, "Ticker").set_value("S00").run()
+    assert not at.exception
+    assert any(m.value.startswith("Closest company: ") for m in at.markdown)
+    peers, columns = _table_with(at, "correlation")
+    assert len(peers) == 10 and "S00" not in set(peers["ticker"])
+    signals, columns = _table_with(at, "rank_before")
+    assert columns["rank"]["label"] == "Higher than" and columns["what"]["label"] == "Measure"
+    assert {"mom_12_1", "flg_warnings", "model_score"} <= set(signals["measure"])
+    assert signals["rank"].dropna().between(0, 1).all() and signals["rank"].notna().any()
+    assert not any("aren't prepared yet" in c.value for c in at.caption)
 
 
 def test_screener_ranks_with_a_trained_model(start):

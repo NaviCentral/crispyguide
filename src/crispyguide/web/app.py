@@ -12,13 +12,13 @@ import streamlit as st
 from crispyguide import config, store, validate
 from crispyguide.web import (
     ask_views,
+    company_views,
     connections_views,
     market_views,
     observatory_views,
     portfolio_views,
     reports_views,
     research_views,
-    ticker_views,
     track_views,
 )
 
@@ -50,9 +50,9 @@ if any(meta["source"] == "sample" for meta in tables.values()):
 con = store.connect(settings.lake, sandbox=True)
 strategy = research_views.strategy_sidebar()
 (market_tab, study_tab, reports_tab, connections_tab, portfolio_tab, ask_tab, screener_tab,
- backtest_tab, track_tab, ticker_tab, sql_tab, health_tab) = st.tabs([
+ backtest_tab, track_tab, company_tab, sql_tab, health_tab) = st.tabs([
      "Market", "Study", "Reports", "Connections", "Portfolio", "Ask", "Screener", "Backtest",
-     "Track record", "Ticker", "SQL", "Data health"])
+     "Track record", "Company", "SQL", "Data health"])
 
 try:
     data = research_views.dataset(settings.lake)
@@ -145,8 +145,8 @@ with health_tab:
         else:
             st.error(text)
 
-with ticker_tab:
-    ticker_views.ticker_tab(con, tables)
+with company_tab:
+    company_views.company_tab(settings, con, tables, data)
 
 with sql_tab:
     st.caption("Read-only. Tables: " + ", ".join(sorted(tables)))

@@ -1260,6 +1260,140 @@ def cmd_market(settings, args) -> int:
 
 
 @_research_command
+def cmd_company(settings, args) -> int:
+    import textwrap
+
+    import pandas as pd
+
+    from . import company
+    from .research.data import Dataset
+
+    data = Dataset(settings.lake)
+    for line in company.describe(data, args.ticker):
+        print(textwrap.fill(line, 96))
+    years = company.annual(data, args.ticker)
+    if len(years):
+        print(f"\n{'year to':<9}{'revenue':>10}{'growth':>8}{'gross':>8}{'operating':>11}"
+              f"{'fcf':>8}{'roic':>8}{'net debt':>10}{'shares':>8}")
+        print(f"{'':<17}{'':>10}{'margin':>8}{'margin':>11}{'margin':>8}")
+
+        def pct(value):
+            return f"{value:.1%}" if pd.notna(value) else "-"
+
+        for r in years.itertuples():
+            print(f"{r.period:%Y-%m}  {company.money(r.revenue):>10}{pct(r.revenue_growth):>8}"
+                  f"{pct(r.gross_margin):>8}{pct(r.operating_margin):>11}{pct(r.fcf_margin):>8}"
+                  f"{pct(r.roic):>8}{company.money(r.net_debt):>10}{pct(r.share_change):>8}")
+        if years["converted"].any():
+            print("Reported in another currency, converted to USD at each year's rate.")
+    _, summary = company.valuation(data, args.ticker)
+    if len(summary):
+        print(f"\n{'':<11}{'now':>8}{'median':>8}{'low':>8}{'high':>8}   "
+              f"{'higher than on':>15}{'higher than':>13}")
+        print(f"{'':<43}{'days in 10 years':>18}{'stocks today':>13}")
+        for r in summary.itertuples():
+            def num(value):
+                return f"{value:,.1f}" if pd.notna(value) else "-"
+
+            print(f"{r.label:<11}{num(r.now):>8}{num(r.median):>8}{num(r.low):>8}{num(r.high):>8}"
+                  f"{(f'{r.own:.0%}' if pd.notna(r.own) else '-'):>18}"
+                  f"{(f'{r.market:.0%}' if pd.notna(r.market) else '-'):>13}")
+        print("low and high: the 10th and 90th percentiles of its past ten years. A ratio "
+              "below zero (losses) isn't meaningful and is left out.")
+    if company.identity(data, args.ticker)["kind"] == "stock":
+        _company_signals(settings, data, args.ticker)
+        _company_reports(settings, args.ticker)
+        _company_connections(settings, data, args.ticker)
+    return 0
+
+
+def _company_connections(settings, data, ticker: str) -> None:
+    import textwrap
+
+    from .filings import customers, kinship, trends
+    from .observatory import links
+
+    print("\nWhom it is connected to")
+    lines = []
+    for say in (lambda: links.describe(links.load(data, settings.data_dir), ticker),
+                lambda: kinship.describe(kinship.load(settings.data_dir), ticker),
+                lambda: customers.describe(customers.load(settings.data_dir), ticker,
+                                           trends.companies(data)["name"])):
+        try:
+            lines += say()
+        except ValueError as exc:  # not worked out here, or not among those it covers
+            lines.append(f"{str(exc)[0].upper()}{str(exc)[1:]}.")
+    for line in lines:
+        print(textwrap.fill(line, 96, subsequent_indent="  "))
+
+
+def _company_reports(settings, ticker: str) -> None:
+    import textwrap
+
+    from . import company
+
+    found = company.reports(settings.data_dir, ticker)
+    print("\nWhat its reports newly say")
+    for line in company.describe_reports(found):
+        print(textwrap.fill(line, 96))
+    if found is None:
+        return
+    for label, rows in (("Least like anything before, in the annual report", found["new"]),
+                        ("Added by its quarterly reports, newest first", found["quarterly"])):
+        if rows is None or rows.empty:
+            continue
+        print(f"\n{label}:")
+        for r in rows.head(3).itertuples():
+            head = f"{r.filed:%Y-%m-%d} " + (f"[{r.label}] " if r.label else "")
+            print(textwrap.fill(head + f"(closest {r.closest:.2f}) " + " ".join(r.text.split()),
+                                96, initial_indent="  ", subsequent_indent="    ",
+                                max_lines=5, placeholder=" ..."))
+
+
+def _company_signals(settings, data, ticker: str) -> None:
+    import sys
+    import textwrap
+
+    import pandas as pd
+
+    from . import company
+    from .observatory import measures
+
+    if measures.ready(data, settings.data_dir) is None:
+        print("\n(preparing the measures for every stock and month end: a minute or two, "
+              "once a day)", file=sys.stderr, flush=True)
+    table = company.signals(measures.panel(data, settings.data_dir), ticker)
+    print("\nWhat the signals say")
+    for line in company.describe_signals(table):
+        print(textwrap.fill(line, 96))
+    if table is None:
+        return
+    day, before = table.attrs["date"], table.attrs["before"]
+    dates = [day] + ([before] if before is not None else [])
+    print("\n" + f"{'':<52}" + "".join(f"{f'{d:%Y-%m-%d}':>24}" for d in dates))
+    print(f"{'':<52}" + f"{'value':>11}{'higher than':>13}" * len(dates))
+
+    def rank(value):
+        return f"{value:.0%}" if pd.notna(value) else "-"
+
+    def shortened(text, width=48):
+        return text if len(text) <= width else text[:width - 3].rstrip(" ,(") + "..."
+
+    section = None
+    for r in table.itertuples():
+        if r.section != section:
+            section = r.section
+            print(section)
+        line = f"  {r.measure:<22}{shortened(r.what, 27):<28}"
+        line += f"{company._figure(r.value):>11}{rank(r.rank):>13}"
+        if before is not None:
+            line += f"{company._figure(r.value_before):>11}{rank(r.rank_before):>13}"
+        print(line)
+    print(f"higher than: the share of the {table.attrs['stocks']:,} stocks the models rank with "
+          "a lower value. cg study measures says what each measure is.")
+
+
+@_research_command
 def cmd_links(settings, args) -> int:
     import textwrap
 
@@ -1872,6 +2006,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="list the strongest tried, passed or not")
     p.add_argument("--top", type=int, default=20, help="rows in each list (default 20)")
     p.set_defaults(fn=cmd_scan)
+
+    p = sub.add_parser("company", help="one company: who it is, how the stock has done, ten "
+                                       "years of results, its valuation against its own "
+                                       "history and today's market, and what the signals "
+                                       "say of it")
+    p.add_argument("ticker")
+    p.set_defaults(fn=cmd_company)
 
     p = sub.add_parser("links", help="which stocks move together, and what each responds to "
                                      "among rates, credit, oil, gold and the dollar")

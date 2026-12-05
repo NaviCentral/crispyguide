@@ -37,7 +37,7 @@ RENAME = ("OLD", "S02", DATES[200])  # OLD becomes S02
 def write_table(lake, name, frame):
     lake.mkdir(parents=True, exist_ok=True)
     frame = frame.copy()
-    for column in ("date", "calendardate", "filed", "settlement"):
+    for column in ("date", "calendardate", "filed", "settlement", "reportperiod"):
         if column in frame:
             frame[column] = pd.to_datetime(frame[column]).dt.date  # DuckDB sees DATE
     frame.to_parquet(lake / f"{name}.parquet", index=False)
@@ -97,7 +97,12 @@ def synthetic_tables(fund_drift=0.0004):
         closes = closes[: len(dates)]
         closes_of[ticker] = closes
         stocks.append(price_frame(ticker, closes, dates))
-        daily.append(pd.DataFrame({"ticker": ticker, "date": dates, "marketcap": closes * 50.0}))
+        # Valuation ratios move with the price; S03 makes losses, so its P/E is negative.
+        daily.append(pd.DataFrame({
+            "ticker": ticker, "date": dates, "marketcap": closes * 50.0,
+            "pe": closes * (-1.0 if k == 3 else 1.0), "evebitda": closes * 0.6,
+            "evebit": closes * 0.8, "ps": closes / 10, "pb": closes / 5}))
+        fundamentals.extend(annual_results(k, ticker))
         for q in quarter_ends:
             ebit, equity, gp = rng.uniform(1e7, 2e8), rng.uniform(2e8, 1e9), rng.uniform(1e8, 5e8)
             fundamentals.append(
@@ -107,7 +112,7 @@ def synthetic_tables(fund_drift=0.0004):
                  # Derived, so the random draws stay as they were.
                  "revenue": 2.5 * gp, "netinc": 0.7 * ebit, "ncfo": 0.9 * ebit, "fcf": 0.6 * ebit}
             )
-            # Quarterly results for the Ticker tab: S00 is large, S05 reports at 30 to the
+            # Quarterly results for the Company tab: S00 is large, S05 reports at 30 to the
             # dollar. Fixed numbers, so the random draws above stay as they were.
             size, fx = (1e10 if k == 0 else 1e8), (30.0 if k == 5 else 1.0)
             fundamentals.append(
@@ -156,6 +161,38 @@ def synthetic_tables(fund_drift=0.0004):
             [{"date": DATES[100], "action": "historical", "ticker": t} for t in SP500]
             + [{"date": DATES[-1], "action": "current", "ticker": t} for t in SP500[:-1]]),
     }
+
+
+ANNUAL_YEARS = range(2014, 2021)  # fiscal years ending in December, for the company page
+
+
+def annual_results(k, ticker):
+    """Each stock's annual results as first reported (dimension ARY), by rule rather
+    than by random draw. S00 grows its revenue 10% a year from $40 billion and buys
+    back 2% of its shares a year; S05 reports at 30 to the dollar; S28, which listed
+    in December 2020, had a private company's share count before. S00's 2019 report
+    was filed again later with other figures, which the page must not show."""
+    fx = 30.0 if k == 5 else 1.0
+    rows = []
+    for i, year in enumerate(ANNUAL_YEARS):
+        end = pd.Timestamp(f"{year}-12-31")
+        revenue = (4e10 if k == 0 else 1e9) * 1.1 ** i
+        shares = (1e9 * 0.98 ** i if k == 0 else 1e8)
+        if ticker == NEWLY_LISTED[0] and end < DATES[NEWLY_LISTED[1]]:
+            shares = 1e3
+        rows.append({
+            "ticker": ticker, "dimension": "ARY", "calendardate": end,
+            "date": end + pd.Timedelta(days=60), "reportperiod": end,
+            "revenue": revenue * fx, "opinc": 0.2 * revenue * fx,
+            "netinccmn": 0.15 * revenue * fx, "fcf": 0.12 * revenue * fx,
+            "debt": 0.3 * revenue * fx, "cashneq": 0.1 * revenue * fx,
+            "epsdil": 2.0 * fx, "dps": 0.5 * fx, "grossmargin": 0.4, "roic": 0.15,
+            "shareswadil": shares, "fxusd": fx})
+    if k == 0:
+        restated = {**rows[-2], "date": rows[-2]["date"] + pd.Timedelta(days=200),
+                    "revenue": 1.0}
+        rows.append(restated)
+    return rows
 
 
 def insider_filings(closes_of):

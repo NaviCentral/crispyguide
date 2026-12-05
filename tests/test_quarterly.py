@@ -278,3 +278,65 @@ def test_the_command_line_and_the_reports_tab_go_by_quarter(judged, monkeypatch,
     at.selectbox(key="reports.theme").set_value(tariff).run()
     assert not at.exception
     assert any(m.value.startswith("**In quarterly reports**") for m in at.markdown)
+
+    # The Company tab: what company 4's reports newly say, each passage there to read.
+    ticker = corpus.index(root).set_index("cik")["ticker"].loc[1004]
+    ticker = ticker if isinstance(ticker, str) else ticker.iloc[0]
+    next(w for w in at.text_input if w.label == "Ticker").set_value(ticker).run()
+    assert not at.exception
+    said = [m.value for m in at.markdown]
+    assert any(m.startswith(f"Its annual report filed {FILED_10K[2021]} newly says") for m in said)
+    assert any(m.startswith("Its quarterly reports since the annual report of") for m in said)
+    shown = [e.label for e in at.expander]
+    assert any(label.startswith(f"{FILED_10Q['q2']} · ") for label in shown)
+    assert any(m.startswith("> ") and "The tariff duty number" in m for m in said)
+    assert cli.main(["company", ticker]) == 0
+    out = capsys.readouterr().out
+    assert f"Its annual report filed {FILED_10K[2021]} newly says" in out
+    assert "Added by its quarterly reports, newest first:" in out
+    assert f"  {FILED_10Q['q2']} [" in out
+
+
+def test_one_companys_reports_say_what_is_new_by_theme(judged):
+    """The Company tab's part: the latest annual report's newly said risks, by theme,
+    and what the quarterly reports added since the annual report before it."""
+    from crispyguide import company
+
+    tmp, root, encode = judged
+    quarterly.gather(root, tmp, workers=1)
+    quarterly.newly_said(root, tmp, encode)
+    quarterly.build_themes(tmp)
+    held = trends.themes(tmp)
+    tickers = corpus.index(root).drop_duplicates("cik").set_index("cik")["ticker"]
+
+    # Company 4 first raised tariffs in its August 10-Q, then in its annual report.
+    found = company.reports(tmp, tickers[1004], themes=held)
+    assert found["annual"]["filed"] == pd.Timestamp(FILED_10K[2021]) and found["annual"]["compared"]
+    assert found["previous"]["filed"] == pd.Timestamp(FILED_10K[2020])
+    new = found["new"]
+    assert len(new) and new["text"].str.contains("tariff duty").all()
+    assert new["closest"].is_monotonic_increasing and new["label"].nunique() == 1
+    by = found["themes"].iloc[0]
+    assert by["passages"] == len(new) and by["share"] == pytest.approx(0.2)  # 4 and 5 of 10
+    assert by["usual"] == pytest.approx(0.4)  # 0-3 in the report filed in 2021
+    added = found["quarterly"]
+    assert set(added["filed"]) == {pd.Timestamp(FILED_10Q["q2"])}
+    assert not added["since_annual"].any() and (added["label"] == by["label"]).all()
+    said = company.describe_reports(found)
+    assert said[0].startswith(f"Its annual report filed {FILED_10K[2021]} newly says {len(new)} "
+                              "risk passages")
+    assert said[1] == ("By theme, with the share of companies adding to each in 2022 against the "
+                       f"5 years before: {by['label']} ({len(new)}; 20.0% against 40.0%).")
+    assert said[2] == (f"Its quarterly reports since the annual report of {FILED_10K[2020]} added "
+                       f"{len(added)} risk passages: {len(added)} in the one filed "
+                       f"{FILED_10Q['q2']}.")
+
+    # Company 9 says the same each year and only rewords it in its quarterly reports.
+    quiet = company.describe_reports(company.reports(tmp, tickers[1009]))
+    assert quiet[0].endswith("newly says nothing in its risk factors: every passage comes "
+                             "close in meaning to one in the report before.")
+    assert quiet[1].endswith("added no risk passage that its annual report hadn't already said.")
+    assert company.reports(tmp, "XYZ")["annual"] is None
+    assert company.describe_reports(company.reports(tmp, "XYZ")) == [
+        "No annual report of its is in the filings index."]
+    assert company.reports(tmp / "elsewhere", tickers[1004]) is None
